@@ -13,4 +13,4 @@ Image: `ghcr.io/spemme/gomodel:fork-commandcode-<datum>` + `fork-commandcode-<sh
 
 Zodra upstream de PR merged: gateway terug naar het upstream-image, fork archiveren. Tot dan is de fork permanent onderhoud — bij elke upstream-release mergen, anders loopt de gateway achter (beveiligingsfixes inbegrepen).
 
-Head: `feature/commandcode-provider/hermes` @ 153a1788 (provider + CI). Kosten: €0 (publieke repo).
+Head: `feature/commandcode-provider/hermes` @ 6382bc4f (provider + CI + prefixrouting + overridefix). Live op de NAS sinds 2026-12-18 (`fork-commandcode-20261218-165347`). ZDR/sessieheader komen uit de adapter (`COMMANDCODE_ZDR=1` env); er is bewust géén workflow/guardrail meer voor CC. Kosten: €0 (publieke repo).
