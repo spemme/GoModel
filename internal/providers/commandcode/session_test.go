@@ -201,90 +201,6 @@ func TestPassthrough_FillsMissingHeaders(t *testing.T) {
 	assert.Equal(t, "gomodel/"+version.Version, got.Get("User-Agent"))
 }
 
-func TestPassthrough_UnderscoreSpellingDoesNotSuppressCanonical(t *testing.T) {
-	server, capture := headerServer(t)
-	ctx := core.WithSessionID(context.Background(), "session-under")
-
-	// ZDR on so the gateway default exists; header-name comparison is
-	// casing-only (like opencodego), so the underscore spelling does
-	// not count as the canonical header and the canonical default is
-	// still sent alongside it.
-	t.Setenv(zdrEnvVar, "1")
-	resp, err := newTestProvider(server.URL, server.Client()).Passthrough(ctx, &core.PassthroughRequest{
-		Method:   http.MethodPost,
-		Endpoint: "chat/completions",
-		Body:     io.NopCloser(strings.NewReader(`{"model":"z-ai/glm-5.3-flash","messages":[{"role":"user","content":"hi"}]}`)),
-		Headers:  http.Header{"Content-Type": {"application/json"}, "X-Cmd_Zdr": {"0"}},
-	})
-	require.NoError(t, err)
-
-	_ = resp.Body.Close()
-	got := capture.Last(t).Header
-	assert.Equal(t, "session-under", got.Get(sessionHeader))
-	// Go canonicalizes X-Cmd_Zdr to X-Cmd_zdr on parse; read via Values.
-	assert.Equal(t, []string{"0"}, got.Values("X-Cmd_Zdr"), "caller underscore spelling is forwarded as sent")
-	assert.Equal(t, []string{"1"}, got.Values(zdrHeader), "canonical ZDR default must not be suppressed by the underscore spelling")
-}
-
-// TestPassthrough_ZDROptOutIsSemantic proves the ZDR merge is value-based,
-// not presence-based: only an explicit falsey value opts out ("0",
-// "false", "no", "off"), while an empty or junk caller value is
-// replaced by the configured default. Go trims header OWS on the wire,
-// so the spaced case expects the trimmed value back.
-func TestPassthrough_ZDROptOutIsSemantic(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		values []string
-		want   []string
-	}{
-		{name: "explicit zero opts out", values: []string{"0"}, want: []string{"0"}},
-		{name: "false opts out", values: []string{"false"}, want: []string{"false"}},
-		{name: "no opts out", values: []string{"no"}, want: []string{"no"}},
-		{name: "off opts out", values: []string{"off"}, want: []string{"off"}},
-		{name: "falsey case and space insensitive", values: []string{" OFF "}, want: []string{"OFF"}},
-		{name: "empty does not suppress", values: []string{""}, want: []string{"1"}},
-		{name: "junk does not suppress", values: []string{"banana"}, want: []string{"1"}},
-		{name: "one keeps the default", values: []string{"1"}, want: []string{"1"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(zdrEnvVar, "1")
-			server, capture := headerServer(t)
-			ctx := core.WithSessionID(context.Background(), "session-zdr-sem")
-
-			resp, err := newTestProvider(server.URL, server.Client()).Passthrough(ctx, &core.PassthroughRequest{
-				Method:   http.MethodPost,
-				Endpoint: "chat/completions",
-				Body:     io.NopCloser(strings.NewReader(`{"model":"z-ai/glm-5.3-flash","messages":[{"role":"user","content":"hi"}]}`)),
-				Headers:  http.Header{"Content-Type": {"application/json"}, zdrHeader: tt.values},
-			})
-			require.NoError(t, err)
-
-			_ = resp.Body.Close()
-			assert.Equal(t, tt.want, capture.Last(t).Header.Values(zdrHeader),
-				"only an explicit falsey value may suppress the configured ZDR default")
-		})
-	}
-}
-
-// TestWithDefaultHeaders_ZDRCaseVariantsRemoved proves a non-canonical
-// caller key is deleted before the canonical default is written, so
-// exactly one x-cmd-zdr entry remains with the default value.
-func TestWithDefaultHeaders_ZDRCaseVariantsRemoved(t *testing.T) {
-	caller := http.Header{}
-	caller["x-cmd-zdr"] = []string{"banana"}
-	defaults := http.Header{zdrHeader: {"1"}}
-	merged := withDefaultHeaders(caller, defaults)
-
-	var zdrKeys int
-	for key := range merged {
-		if strings.EqualFold(key, zdrHeader) {
-			zdrKeys++
-		}
-	}
-	assert.Equal(t, 1, zdrKeys, "exactly one canonical ZDR key must remain")
-	assert.Equal(t, []string{"1"}, merged.Values(zdrHeader))
-}
-
 func TestWithDefaultHeaders(t *testing.T) {
 	defaults := http.Header{"CommandCode-Session-Id": {"gw"}, "User-Agent": {"gomodel/dev"}}
 	merged := withDefaultHeaders(nil, defaults)
@@ -310,9 +226,6 @@ func TestUsableSessionID(t *testing.T) {
 	assert.Equal(t, "short", usableSessionID("short"))
 	assert.Equal(t, "", usableSessionID(strings.Repeat("a", maxSessionIDLen+1)))
 	assert.Equal(t, strings.Repeat("a", maxSessionIDLen), usableSessionID(strings.Repeat("a", maxSessionIDLen)))
-	assert.Equal(t, "", usableSessionID("bad	value"), "control characters are not printable ASCII")
-	assert.Equal(t, "", usableSessionID("bad\x7fvalue"), "DEL is not printable ASCII")
-	assert.Equal(t, "", usableSessionID("séssion"), "non-ASCII is not printable ASCII")
 }
 
 // TestRequestHeaders_OversizedInboundSessionFallsThrough proves an
@@ -335,19 +248,6 @@ func TestInboundHeader_RejectsLineBreaks(t *testing.T) {
 	})
 	assert.Equal(t, "good", inboundHeader(ctx, sessionHeader))
 	assert.Empty(t, inboundHeader(context.Background(), sessionHeader))
-}
-
-func TestInboundHeader_SkipsUnusableAndDoNotPass(t *testing.T) {
-	// An overlong first value must not shadow a later usable duplicate.
-	ctx := snapshotContext(context.Background(), map[string][]string{
-		"CommandCode-Session-Id": {strings.Repeat("x", maxSessionIDLen+1), "usable"},
-	})
-	assert.Equal(t, "usable", inboundHeader(ctx, sessionHeader))
-
-	// A header an operator marked do-not-pass is never read back upstream.
-	strip := map[string]struct{}{http.CanonicalHeaderKey(sessionHeader): {}}
-	ctx = core.WithTaggingStripHeaders(ctx, strip)
-	assert.Empty(t, inboundHeader(ctx, sessionHeader))
 }
 
 func TestLoadEnvToggles(t *testing.T) {

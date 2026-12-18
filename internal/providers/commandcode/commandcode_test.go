@@ -67,8 +67,6 @@ func TestStreamChatCompletion_RoutesByModel(t *testing.T) {
 	}{
 		{"openai-style", "z-ai/glm-5.3-flash", "/chat/completions"},
 		{"anthropic-style", "claude-sonnet-5-5", "/messages"},
-		{"anthropic-style other generation", "claude-opus-4-8", "/messages"},
-		{"anthropic-style fable", "claude-fable-5", "/messages"},
 		{"prefixed anthropic-style", "commandcode/claude-sonnet-5-5", "/messages"},
 	}
 	for _, tt := range tests {
@@ -87,52 +85,12 @@ func TestStreamChatCompletion_RoutesByModel(t *testing.T) {
 	}
 }
 
-// TestMessagesModels_EmptyOverrideKeepsPrefixRule proves a malformed
-// override (only empty entries) cannot silently disable Claude routing:
-// the parsed set is empty, so the prefix rule stays in force.
-func TestMessagesModels_EmptyOverrideKeepsPrefixRule(t *testing.T) {
-	for _, value := range []string{",", " , , "} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv(messagesModelsEnvVar, value)
-			p := newTestProvider("", nil)
-			assert.True(t, p.usesMessages("claude-sonnet-5-5"), "empty override must not disable the prefix rule")
-			assert.False(t, p.usesMessages("z-ai/glm-5.3-flash"))
-		})
-	}
-}
-
 func TestMessagesModels_EnvOverride(t *testing.T) {
-	t.Setenv(messagesModelsEnvVar, "foo-model, bar-model, z-ai/glm-5.3-flash")
+	t.Setenv(messagesModelsEnvVar, "foo-model, bar-model ")
 	p := newTestProvider("", nil)
 
 	assert.True(t, p.usesMessages("foo-model"))
 	assert.True(t, p.usesMessages("bar-model"))
-	// The explicit list replaces the prefix rule entirely.
 	assert.False(t, p.usesMessages("claude-sonnet-5-5"))
 	assert.True(t, p.usesMessages("commandcode/foo-model"))
-	// A namespaced override entry matches the full requested ID.
-	assert.True(t, p.usesMessages("z-ai/glm-5.3-flash"))
-}
-
-// TestUsesMessages_DefaultPrefixRule proves the general rule: every
-// claude-* model routes to /messages (the docs' split), regardless of
-// generation, while open models stay on /chat/completions — including the
-// three open models Command Code also serves on /messages.
-func TestUsesMessages_DefaultPrefixRule(t *testing.T) {
-	t.Setenv(messagesModelsEnvVar, "")
-	p := newTestProvider("", nil)
-
-	for _, model := range []string{
-		"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-4-8",
-		"claude-fable-5", "claude-haiku-4-5-20251001",
-		"commandcode/claude-sonnet-4-6",
-	} {
-		assert.True(t, p.usesMessages(model), model)
-	}
-	for _, model := range []string{
-		"z-ai/glm-5.3-flash", "deepseek/deepseek-v4.1-flash",
-		"moonshotai/Kimi-K3", "meta/muse-ember-1.1", "gpt-5.5",
-	} {
-		assert.False(t, p.usesMessages(model), model)
-	}
 }

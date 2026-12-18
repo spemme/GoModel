@@ -93,12 +93,11 @@ func requestHeaders(sessionEnabled, zdrEnabled bool) func(context.Context) http.
 		}
 		if zdrEnabled {
 			// The instance toggle always sets x-cmd-zdr: 1. An explicit
-			// falsey inbound value is the documented opt-out ("0",
-			// "false", "no", "off" — see zdrIsFalsey) and is respected;
-			// any other inbound value is replaced by the enforced "1",
-			// matching Command Code's own plugin behaviour of
-			// collapsing every spelling into a single enforced header.
-			if v := inboundHeader(ctx, zdrHeader); !zdrIsFalsey(v) {
+			// inbound x-cmd-zdr: 0 (opt-out) is respected; any other
+			// inbound value is replaced by the enforced "1", matching
+			// Command Code's own plugin behaviour of collapsing every
+			// spelling into a single enforced header.
+			if v := inboundHeader(ctx, zdrHeader); v != "0" {
 				headers.Set(zdrHeader, "1")
 			}
 		}
@@ -138,43 +137,29 @@ func sessionID(ctx context.Context) string {
 // ("Any printable ASCII text up to 256 characters").
 const maxSessionIDLen = 256
 
-// usableSessionID reports whether id fits Command Code's requirement:
-// printable ASCII of at most 256 characters. A value outside that set
-// is dropped, falling through to the next source.
+// usableSessionID reports whether id fits Command Code's length limit.
 func usableSessionID(id string) string {
 	if len(id) > maxSessionIDLen {
 		return ""
-	}
-	for _, r := range id {
-		if r < 0x20 || r > 0x7e {
-			return ""
-		}
 	}
 	return id
 }
 
 // inboundHeader returns the first usable value of name on the captured
-// inbound request, or "" when absent. Headers an operator marked
-// do-not-pass (tagging strip set) are never read back upstream, values
-// carrying line breaks are ignored so a client cannot inject headers,
-// and a value sessionID would reject (overlong or non-printable) does
-// not shadow a later usable duplicate.
+// inbound request, or "" when absent. Values carrying line breaks are
+// ignored so a client cannot inject headers upstream.
 func inboundHeader(ctx context.Context, name string) string {
 	snapshot := core.GetRequestSnapshot(ctx)
 	if snapshot == nil {
 		return ""
 	}
-	strip := core.TaggingStripHeadersFromContext(ctx)
 	for key, values := range snapshot.HeadersView() {
 		if !strings.EqualFold(key, name) {
 			continue
 		}
-		if _, blocked := strip[http.CanonicalHeaderKey(key)]; blocked {
-			continue
-		}
 		for _, value := range values {
 			value = strings.TrimSpace(value)
-			if value != "" && !strings.ContainsAny(value, "\r\n") && usableSessionID(value) != "" {
+			if value != "" && !strings.ContainsAny(value, "\r\n") {
 				return value
 			}
 		}

@@ -29,7 +29,6 @@ func effortServer(t *testing.T) (*httptest.Server, *providertest.Capture) {
 const effortModel = "z-ai/glm-5.3-flash"
 
 func TestChatCompletion_InjectsDefaultReasoningEffortWhenAbsent(t *testing.T) {
-	t.Setenv(defaultReasoningEffortEnvVar, "")
 	server, capture := effortServer(t)
 
 	_, err := newTestProvider(server.URL, server.Client()).ChatCompletion(context.Background(), &core.ChatRequest{
@@ -42,63 +41,17 @@ func TestChatCompletion_InjectsDefaultReasoningEffortWhenAbsent(t *testing.T) {
 	assert.NotContains(t, got, "reasoning")
 }
 
-// An explicit client "none" becomes upstream "off" (see
-// TestNormalizeReasoningEffort) — and stays "off" under any ceiling
-// above "none": the gateway leaves a within-ceiling "none" untouched,
-// so it keeps the client's meaning. Under a "none" ceiling the adapter
-// cannot tell a gateway-rewritten "none" from a client's own, so both
-// keep the documented floor (the cheapest level every model accepts,
-// "low"), never "off", which glm/ember/kimi refuse. Without a ceiling
-// the client's "none" goes through as "off". An explicit client "off"
-// is the caller's own word and is never floored, with or without a
-// ceiling.
-func TestChatCompletion_NonesUnderCeilings(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		effort  string
-		ceiling string
-		want    string
-	}{
-		{name: "none, no ceiling", effort: "none", want: "off"},
-		{name: "none, ceiling none", effort: "none", ceiling: "none", want: "low"},
-		{name: "none, ceiling minimal", effort: "none", ceiling: "minimal", want: "off"},
-		{name: "none, ceiling low", effort: "none", ceiling: "low", want: "off"},
-		{name: "off, no ceiling", effort: "off", want: "off"},
-		{name: "off, ceiling none", effort: "off", ceiling: "none", want: "off"},
-		{name: "off, ceiling low", effort: "off", ceiling: "low", want: "off"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			server, capture := effortServer(t)
-
-			ctx := context.Background()
-			if tt.ceiling != "" {
-				ctx = core.WithRequestCeilings(ctx, core.RequestCeilings{ReasoningEffort: tt.ceiling})
-			}
-			_, err := newTestProvider(server.URL, server.Client()).ChatCompletion(ctx, &core.ChatRequest{
-				Model:     effortModel,
-				Messages:  []core.Message{{Role: "user", Content: "hi"}},
-				Reasoning: &core.Reasoning{Effort: tt.effort},
-			})
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, capture.Last(t).JSON(t)["reasoning_effort"])
-		})
-	}
-}
-
 // TestNormalizeReasoningEffort pins the measured mapping: Command Code's
 // openai shape refuses "none" and "minimal" (400 Invalid option), refuses
-// "off" per-model on glm/ember/kimi (400 unsupported_value) but accepts it
-// on deepseek/hy4/mimo, and accepts low/medium/high/xhigh/max. GoModel's
-// "none" therefore maps to the upstream's own "off" — the models that can
-// think off switch off, the others answer their own 400 — while "minimal"
-// stays at the cheapest accepted level, "low".
+// "off" per-model on glm/ember (400 unsupported_value) but accepts it on
+// deepseek, and accepts low/medium/high/xhigh/max as documented.
 func TestNormalizeReasoningEffort(t *testing.T) {
 	tests := []struct {
 		effort string
 		want   string
 	}{
-		{"none", "off"},
-		{"NONE", "off"},
+		{"none", "low"},
+		{"NONE", "low"},
 		{" minimal ", "low"},
 		{"low", "low"},
 		{"medium", "medium"},
@@ -120,7 +73,7 @@ func TestChatCompletion_MapsExplicitReasoningEffort(t *testing.T) {
 		effort string
 		want   string
 	}{
-		{name: "none becomes off", effort: "none", want: "off"},
+		{name: "none becomes low", effort: "none", want: "low"},
 		{name: "minimal becomes low", effort: "minimal", want: "low"},
 		{name: "low passes through", effort: "low", want: "low"},
 		{name: "medium passes through", effort: "medium", want: "medium"},
@@ -165,11 +118,10 @@ func TestChatCompletion_KeepsClientSuppliedFlatReasoningEffort(t *testing.T) {
 // TestChatCompletion_NormalizesFlatReasoningEffort proves the flat wire
 // field goes through the same mapping as the nested shape: OpenAI SDKs
 // emit reasoning_effort directly, and "none"/"minimal" are refused
-// upstream verbatim (400 Invalid option), so "none" becomes the upstream's
-// own "off" and "minimal" the cheapest accepted level, "low".
+// upstream verbatim (400 Invalid option), so they must become "low".
 func TestChatCompletion_NormalizesFlatReasoningEffort(t *testing.T) {
 	for _, tt := range []struct{ flat, want string }{
-		{`"none"`, "off"},
+		{`"none"`, "low"},
 		{`"minimal"`, "low"},
 		{`"off"`, "off"},
 		{`"low"`, "low"},
@@ -211,8 +163,8 @@ func TestChatCompletion_NormalizesFlatReasoningEffortEvenWhenDefaultDisabled(t *
 		ExtraFields: extra,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "off", capture.Last(t).JSON(t)["reasoning_effort"],
-		"disabling default injection must not resurrect the upstream 400 Invalid option on a flat none")
+	assert.Equal(t, "low", capture.Last(t).JSON(t)["reasoning_effort"],
+		"disabling default injection must not resurrect the upstream 400 on a flat none")
 }
 
 func TestChatCompletion_NestedReasoningWinsOverFlatField(t *testing.T) {
@@ -229,7 +181,7 @@ func TestChatCompletion_NestedReasoningWinsOverFlatField(t *testing.T) {
 		ExtraFields: extra,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "off", capture.Last(t).JSON(t)["reasoning_effort"])
+	assert.Equal(t, "low", capture.Last(t).JSON(t)["reasoning_effort"])
 }
 
 func TestChatCompletion_DefaultReasoningEffortEnvOverride(t *testing.T) {
@@ -287,30 +239,6 @@ func TestResponses_InjectsDefaultReasoningEffort(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "low", capture.Last(t).JSON(t)["reasoning_effort"])
-}
-
-// TestChatCompletion_StripsAnthropicReplayOnChatRoute proves the chat
-// adapter drops anthropic replay on this OpenAI-shaped route: that
-// vendor is foreign here, so it must not reach upstream; the caller's
-// request stays untouched.
-func TestChatCompletion_StripsAnthropicReplayOnChatRoute(t *testing.T) {
-	server, capture := effortServer(t)
-
-	extra, err := core.MergeUnknownJSONFields(core.UnknownJSONFields{}, map[string]json.RawMessage{
-		core.ExtraContentField: json.RawMessage(`{"anthropic":{"thinking_blocks":[{"type":"thinking","thinking":"sig","signature":"x"}]}}`),
-	})
-	require.NoError(t, err)
-	req := &core.ChatRequest{
-		Model:    effortModel,
-		Messages: []core.Message{{Role: "user", Content: "hi", ExtraFields: extra}},
-	}
-
-	_, err = newTestProvider(server.URL, server.Client()).ChatCompletion(context.Background(), req)
-	require.NoError(t, err)
-
-	body := string(capture.Last(t).Body)
-	assert.NotContains(t, body, "thinking_blocks", "anthropic replay must not reach the chat route")
-	assert.Equal(t, string(extra.Lookup(core.ExtraContentField)), string(req.Messages[0].ExtraFields.Lookup(core.ExtraContentField)), "caller's request must not be mutated")
 }
 
 // TestChatCompletion_MessagesModelUnaffected pins that the injection lives

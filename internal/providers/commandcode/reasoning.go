@@ -23,9 +23,7 @@ const defaultReasoningEffortEnvVar = "COMMANDCODE_DEFAULT_REASONING_EFFORT"
 // absent parameter must not read as "off" either: "low" is the cheapest
 // level those models accept; raise it with
 // COMMANDCODE_DEFAULT_REASONING_EFFORT. Models that ignore the parameter
-// are unaffected. (An explicit client "none" is the caller's own choice
-// and maps to "off" — see normalizeReasoningEffort — but silence here
-// must not become "off" that half the fleet refuses.)
+// are unaffected.
 const defaultReasoningEffort = "low"
 
 // adaptChatRequest returns the AdaptChatRequest hook for Command Code's
@@ -38,12 +36,6 @@ func adaptChatRequest(defaultEffort string) func(*core.ChatRequest) (*core.ChatR
 		if req == nil {
 			return req, nil
 		}
-		// Anthropic replay is foreign on this OpenAI-shaped route and
-		// must not reach upstream, whatever the router preserved.
-		// Strip it here, on a copy, before any branch below can return
-		// the caller's request untouched. (Defense in depth: the
-		// router already drops non-owned vendors for this type.)
-		req = withoutAnthropicReplay(req)
 		// GoModel's nested reasoning.effort is the canonical field: as
 		// with every other provider using AdaptReasoningEffortRequest, it
 		// wins over a flat reasoning_effort the client sent alongside it.
@@ -77,72 +69,19 @@ func adaptChatRequest(defaultEffort string) func(*core.ChatRequest) (*core.ChatR
 	}
 }
 
-// withoutAnthropicReplay returns req without any anthropic extra_content
-// replay state, on a copy; req itself when it carries none. It mirrors the
-// router's per-message stripping for the vendor this provider otherwise
-// owns, scoped to the chat route where that vendor is foreign.
-func withoutAnthropicReplay(req *core.ChatRequest) *core.ChatRequest {
-	// HasForeignExtraContent/WithoutForeignExtraContent take the vendor
-	// to KEEP, so "" removes every vendor, anthropic included.
-	const vendor = ""
-	hasReplay := false
-	for _, message := range req.Messages {
-		if message.ExtraFields.HasForeignExtraContent(vendor) {
-			hasReplay = true
-			break
-		}
-		for _, call := range message.ToolCalls {
-			if call.ExtraFields.HasForeignExtraContent(vendor) || call.Function.ExtraFields.HasForeignExtraContent(vendor) {
-				hasReplay = true
-				break
-			}
-		}
-		if hasReplay {
-			break
-		}
-	}
-	if !hasReplay {
-		return req
-	}
-	adapted := *req
-	adapted.Messages = make([]core.Message, len(req.Messages))
-	for i, message := range req.Messages {
-		message.ExtraFields = message.ExtraFields.WithoutForeignExtraContent(vendor)
-		if message.ToolCalls != nil {
-			message.ToolCalls = append([]core.ToolCall(nil), message.ToolCalls...)
-			for j := range message.ToolCalls {
-				call := &message.ToolCalls[j]
-				call.ExtraFields = call.ExtraFields.WithoutForeignExtraContent(vendor)
-				call.Function.ExtraFields = call.Function.ExtraFields.WithoutForeignExtraContent(vendor)
-			}
-		}
-		adapted.Messages[i] = message
-	}
-	return &adapted
-}
-
 // normalizeReasoningEffort maps GoModel's effort levels onto the
 // off/low/medium/high/xhigh/max set Command Code's openai shape accepts.
-// Measured live 2026-12-18: "none" and "minimal" are refused everywhere on
-// the openai shape (400 Invalid option: expected one of
-// "off"|"low"|"medium"|"high"|"xhigh"|"max"), and "off" is refused
-// per-model on glm/ember/kimi (400 unsupported_value, "does not support
-// reasoning_effort "off") but accepted on deepseek/hy4/mimo (no reasoning
-// tokens reported; on hy4/mimo measured 0); "low" is accepted everywhere.
-// GoModel's "none" — its own lowest level, "thinking off" — therefore
-// maps to the upstream's own "off": models that can think off switch off,
-// the others answer their own 400, which a virtual model's failover
-// sweeps to the next leg (the gateway matches the error code + message,
-// no field-stripping retry).
-// "minimal" has no upstream word for "almost off", so it stays at "low",
-// the level every model accepts. Values outside GoModel's vocabulary pass
-// through.
+// Measured live 2026-12-18: "none" and "minimal" are refused (400 Invalid
+// option), "off" is refused per-model on glm/ember (400 unsupported_value)
+// but accepted on deepseek, and "low" is accepted everywhere. "none" and
+// "minimal" therefore become "low" — the nearest level every model
+// accepts — while "off" passes through for the upstream to judge (deepseek
+// accepts it; the others answer their own 400, which the gateway retries
+// without the field). Values outside GoModel's vocabulary pass through.
 func normalizeReasoningEffort(effort string) string {
 	normalized := strings.ToLower(strings.TrimSpace(effort))
 	switch normalized {
-	case "none":
-		return "off"
-	case "minimal":
+	case "none", "minimal":
 		return "low"
 	case "medium":
 		return "medium"
@@ -153,11 +92,8 @@ func normalizeReasoningEffort(effort string) string {
 	}
 }
 
-// effortLevels are the levels the ceiling clamp may send, in ascending
-// order. "off" is deliberately absent: it is accepted per-model only
-// (deepseek/hy4/mimo), so the clamp must never introduce it — a client or
-// ceiling "none" that maps to "off" is the upstream's to judge (400
-// unsupported_value on glm/ember/kimi), never the clamp's invention.
+// effortLevels are the levels Command Code's openai shape accepts, in
+// ascending order (the documented enum).
 var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
 // withinEffortCeiling keeps the effort this adapter sends within the
@@ -165,8 +101,8 @@ var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 // effort, but the adapter then injects defaultEffort into a request that
 // set none and rounds levels it does not know. When that would exceed the
 // ceiling, the request gets the highest accepted level at or below it;
-// "low" when the ceiling is below every level: the adapter's own floor,
-// since the clamp may not invent "off" (see effortLevels).
+// "low" when the ceiling is below every level, since the models that need
+// the parameter cannot think less.
 func withinEffortCeiling(ctx context.Context, req *core.ChatRequest, defaultEffort string) *core.ChatRequest {
 	ceiling := core.RequestCeilingsFromContext(ctx).ReasoningEffort
 	if req == nil || ceiling == "" {
@@ -174,35 +110,8 @@ func withinEffortCeiling(ctx context.Context, req *core.ChatRequest, defaultEffo
 	}
 	sent := upstreamEffort(req, defaultEffort)
 	limit := requestparams.EffortRank(ceiling)
-	// Only a "none" ceiling floors a client "none": the gateway rewrites
-	// a request that exceeds a "none" ceiling to "none" itself (see
-	// gateway efforts), and at this point a gateway-set "none" is
-	// indistinguishable from a client's own within-ceiling "none", so
-	// both keep the floor rather than becoming upstream "off"
-	// (glm/ember/kimi refuse it) — clamp it to the adapter's floor level
-	// instead, the same result the injected default gives ("low"). The
-	// floor keys on the raw effort, not the normalized "off", so an
-	// explicit client "off" (raw "off") is never floored. Under any
-	// other ceiling the gateway leaves an explicit client "none"
-	// ("thinking off") untouched, so it keeps its meaning and maps to
-	// "off" for the upstream to judge; without a ceiling (handled above
-	// by the empty-check) the same applies.
-	if strings.EqualFold(ceiling, "none") {
-		if raw := rawEffort(req); strings.EqualFold(strings.TrimSpace(raw), "none") && sent == "off" {
-			adapted := *req
-			if req.Reasoning != nil {
-				reasoning := *req.Reasoning
-				reasoning.Effort = effortLevels[0]
-				adapted.Reasoning = &reasoning
-			} else {
-				adapted.Reasoning = &core.Reasoning{Effort: effortLevels[0]}
-			}
-			adapted.ExtraFields = req.ExtraFields.Without("reasoning_effort")
-			return &adapted
-		}
-	}
 	// upstreamEffort already normalizes the nested and flat shapes
-	// ("none"→"off"), so a within-ceiling normalized effort needs no
+	// ("none"→"low"), so a within-ceiling normalized effort needs no
 	// clamp; only a genuinely over-ceiling effort is rewritten below.
 	// Values the common scale does not know ("off", unknown levels) are
 	// pass-through by design — like the nested branch — and are never
@@ -247,23 +156,6 @@ func upstreamEffort(req *core.ChatRequest, defaultEffort string) string {
 		return normalizeReasoningEffort(flat)
 	}
 	return defaultEffort
-}
-
-// rawEffort is the effort exactly as the caller sent it (nested shape
-// wins, then the flat field), before normalizeReasoningEffort — the
-// ceiling floor needs it to tell a gateway-set "none" from an explicit
-// client "off". "" when the request sets no effort at all.
-func rawEffort(req *core.ChatRequest) string {
-	if req.Reasoning != nil && strings.TrimSpace(req.Reasoning.Effort) != "" {
-		return req.Reasoning.Effort
-	}
-	if raw := req.ExtraFields.Lookup("reasoning_effort"); raw != nil {
-		var flat string
-		if json.Unmarshal(raw, &flat) == nil {
-			return flat
-		}
-	}
-	return ""
 }
 
 // loadDefaultReasoningEffort resolves the effort injected for requests

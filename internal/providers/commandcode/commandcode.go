@@ -26,19 +26,16 @@ const defaultBaseURL = "https://api.commandcode.ai/provider/v1"
 // that must be routed to the Anthropic-native /messages endpoint.
 const messagesModelsEnvVar = "COMMANDCODE_MESSAGES_MODELS"
 
-// defaultMessagesPrefixes lists the bare-model-id prefixes Command Code
-// serves ONLY on its Anthropic-native /messages endpoint. Per the Provider
-// API docs, Claude models answer on /messages only: /chat/completions and
-// /responses reject them with 400 unsupported_model ("must be called via
-// /provider/v1/messages"). The prefix rule covers every Claude generation
-// (haiku, sonnet, opus, fable, …) and every plan — GOAT, Pro, Max, Team,
-// and pay-as-you-go credits alike; plan access is enforced upstream per
-// model, never by endpoint. The three open models that also answer on
-// /messages (GLM-5.3 Flash, Kimi K3, DeepSeek V4.1 Flash) stay on
-// /chat/completions here: both shapes serve them, so this adapter keeps
-// the shape its clients already speak. Override the whole rule with
-// COMMANDCODE_MESSAGES_MODELS (an explicit comma-separated model list).
-var defaultMessagesPrefixes = []string{"claude-"}
+// defaultMessagesModels lists the model IDs Command Code serves ONLY on its
+// Anthropic-native /messages endpoint — /chat/completions rejects Claude
+// models with 400 unsupported_model ("must be called via
+// /provider/v1/messages"). Upstream does not yet expose per-model endpoint
+// metadata, so the split is maintained here and can be overridden with
+// COMMANDCODE_MESSAGES_MODELS until metadata-driven routing replaces it.
+// Verified against the live Provider API 2026-12-18: claude-haiku-5-5 and
+// claude-sonnet-5-5 answer on /messages with every reasoning effort; all
+// other probed models answer on /chat/completions.
+var defaultMessagesModels = []string{"claude-haiku-5-5", "claude-sonnet-5-5"}
 
 // Registration provides factory registration for the Command Code provider.
 // The "commandcode" type derives COMMANDCODE_API_KEY,
@@ -64,17 +61,15 @@ type messagesProvider interface {
 // Command Code exposes two upstream dialects behind one base URL:
 // OpenAI-style /chat/completions (most models) and Anthropic-style
 // /messages (Claude models). The embedded ChatCompatible handles the
-// former; chat requests for models usesMessages matches (the claude-
-// prefix rule, or the COMMANDCODE_MESSAGES_MODELS override) are delegated
-// to an Anthropic provider pinned to the same base URL, mirroring how
-// GoModel already serves /v1/messages for native Anthropic. Both paths
-// normalize to the canonical OpenAI-shaped response, so callers see one
-// consistent surface.
+// former; chat requests for models in messagesModels are delegated to an
+// Anthropic provider pinned to the same base URL, mirroring how GoModel
+// already serves /v1/messages for native Anthropic. Both paths normalize to
+// the canonical OpenAI-shaped response, so callers see one consistent
+// surface.
 type Provider struct {
 	*openai.ChatCompatible
 	messages       messagesProvider
 	messagesModels map[string]struct{}
-	messagesPrefix []string
 	// headers yields the session/ZDR headers (session.go). Typed requests
 	// receive them through the ChatCompatible and Anthropic hooks;
 	// Passthrough merges them under the caller's opaque headers.
@@ -90,32 +85,20 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 	baseURL := providers.ResolveBaseURL(cfg.BaseURL, defaultBaseURL)
 	headers := requestHeaders(loadSessionHeaderEnabled(), loadZDREnabled())
 	defaultEffort := loadDefaultReasoningEffort()
-	messagesModels := loadMessagesModels()
 	chat := openai.NewChatCompatible(cfg.APIKey, opts, compatibleConfig(baseURL, headers, defaultEffort))
 	// opts carries the shared keyring, so the /messages client rotates in
 	// step with the chat client above rather than pinning the primary key.
-	messages := anthropic.New(providers.ProviderConfig{APIKey: cfg.APIKey, APIKeys: cfg.APIKeys, BaseURL: baseURL}, nativeOpts(opts))
+	messages := anthropic.New(providers.ProviderConfig{APIKey: cfg.APIKey, APIKeys: cfg.APIKeys, BaseURL: baseURL}, opts)
 	if native, ok := messages.(*anthropic.Provider); ok {
 		native.SetRequestHeaders(headers)
 	}
 	return &Provider{
 		ChatCompatible: chat,
 		messages:       messages,
-		messagesModels: messagesModels,
-		messagesPrefix: messagesPrefixes(messagesModels),
+		messagesModels: loadMessagesModels(),
 		headers:        headers,
 		defaultEffort:  defaultEffort,
 	}
-}
-
-// nativeOpts returns opts for the embedded Anthropic client, defaulting an
-// unnamed instance to this provider's type so /messages responses report
-// "commandcode" instead of the Anthropic default.
-func nativeOpts(opts providers.ProviderOptions) providers.ProviderOptions {
-	if strings.TrimSpace(opts.Name) == "" {
-		opts.Name = "commandcode"
-	}
-	return opts
 }
 
 // compatibleConfig describes the OpenAI-compatible /chat/completions half
@@ -133,16 +116,15 @@ func compatibleConfig(baseURL string, headers func(context.Context) http.Header,
 	}
 }
 
-// loadMessagesModels returns the explicit model-ID set routed to
-// /messages, from the COMMANDCODE_MESSAGES_MODELS override when present
-// (empty otherwise: the prefix rule in usesMessages then decides alone).
+// loadMessagesModels returns the set of model IDs routed to /messages,
+// using the COMMANDCODE_MESSAGES_MODELS override when present.
 func loadMessagesModels() map[string]struct{} {
-	set := make(map[string]struct{})
-	override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar))
-	if override == "" {
-		return set
+	ids := defaultMessagesModels
+	if override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar)); override != "" {
+		ids = strings.Split(override, ",")
 	}
-	for _, id := range strings.Split(override, ",") {
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
 		if id = strings.TrimSpace(id); id != "" {
 			set[id] = struct{}{}
 		}
@@ -150,42 +132,15 @@ func loadMessagesModels() map[string]struct{} {
 	return set
 }
 
-// messagesPrefixes returns the bare-model-id prefixes routed to /messages
-// by default. A non-empty explicit override list replaces the prefix rule
-// entirely (an operator who lists models wants exactly those, nothing
-// more); an empty override — unset, blank, or entries that are all empty
-// such as "," — leaves the prefix rule in place, so a malformed env value
-// can never silently disable Claude routing. The default slice is copied
-// so no caller can mutate the package-level rule.
-func messagesPrefixes(override map[string]struct{}) []string {
-	if len(override) > 0 {
-		return nil
-	}
-	return append([]string(nil), defaultMessagesPrefixes...)
-}
-
 // usesMessages reports whether a model must be served through the
-// Anthropic /messages endpoint. An explicit override entry wins first —
-// matched on the full model ID, then on the bare ID, so an operator can
-// list either spelling — then the default prefix rule (every "claude-*"
-// model) decides on the bare ID.
+// Anthropic /messages endpoint. It matches on the bare model ID,
+// tolerating a "commandcode/" provider prefix.
 func (p *Provider) usesMessages(model string) bool {
-	if _, ok := p.messagesModels[model]; ok {
-		return true
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
 	}
-	bare := model
-	if i := strings.LastIndex(bare, "/"); i >= 0 {
-		bare = bare[i+1:]
-	}
-	if _, ok := p.messagesModels[bare]; ok {
-		return true
-	}
-	for _, prefix := range p.messagesPrefix {
-		if strings.HasPrefix(bare, prefix) {
-			return true
-		}
-	}
-	return false
+	_, ok := p.messagesModels[model]
+	return ok
 }
 
 // ChatCompletion routes Anthropic-only models to /messages and everything
@@ -219,12 +174,8 @@ func (p *Provider) StreamResponses(ctx context.Context, req *core.ResponsesReque
 
 // Passthrough forwards an opaque request with the session/ZDR headers
 // filled in wherever the caller did not send its own. Passthrough is
-// opaque by contract, so a caller-provided CommandCode-Session-Id
-// always wins over the gateway's value. For x-cmd-zdr the merge is
-// semantic, not presence-based: only an explicit falsey value counts
-// as the caller's opt-out; any other caller value (empty, "1", junk)
-// is replaced by the configured default, mirroring the typed path in
-// session.go (see zdrIsFalsey).
+// opaque by contract, so a caller-provided CommandCode-Session-Id or
+// x-cmd-zdr always wins over the gateway's value.
 func (p *Provider) Passthrough(ctx context.Context, req *core.PassthroughRequest) (*core.PassthroughResponse, error) {
 	if req == nil || p.headers == nil {
 		return p.ChatCompatible.Passthrough(ctx, req)
@@ -243,23 +194,6 @@ func withDefaultHeaders(headers, defaults http.Header) http.Header {
 		merged = make(http.Header, len(defaults))
 	}
 	for name, values := range defaults {
-		if strings.EqualFold(name, zdrHeader) {
-			// ZDR is semantic: only an explicit falsey value is a
-			// caller opt-out. Any other caller value (empty, junk)
-			// does not suppress the configured default; every
-			// case-variant of the header is removed first, so the
-			// canonical header ends up carrying the default alone.
-			if zdrOptOut(merged) {
-				continue
-			}
-			for key := range merged {
-				if strings.EqualFold(key, name) {
-					delete(merged, key)
-				}
-			}
-			merged[http.CanonicalHeaderKey(name)] = values
-			continue
-		}
 		if hasHeader(merged, name) {
 			continue
 		}
@@ -268,37 +202,8 @@ func withDefaultHeaders(headers, defaults http.Header) http.Header {
 	return merged
 }
 
-// zdrOptOut reports whether headers carries an explicit canonical
-// x-cmd-zdr opt-out: a falsey value ("0", "false", "no", "off" —
-// trimmed, case-insensitive) under any casing of the key. Empty, "1",
-// and junk values are not opt-outs. Shared by the typed path
-// (session.go) and the passthrough merge, so both enforce one rule.
-func zdrOptOut(headers http.Header) bool {
-	for key, values := range headers {
-		if !strings.EqualFold(key, zdrHeader) {
-			continue
-		}
-		for _, value := range values {
-			if zdrIsFalsey(value) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// zdrIsFalsey reports whether a single x-cmd-zdr value reads as off:
-// "0", "false", "no", or "off", ignoring spacing and case.
-func zdrIsFalsey(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "0", "false", "no", "off":
-		return true
-	}
-	return false
-}
-
-// hasHeader reports whether headers carries a non-empty entry for name under
-// any casing of the key.
+// hasHeader reports whether headers carries a non-empty entry for name
+// under any casing of the key.
 func hasHeader(headers http.Header, name string) bool {
 	for key, values := range headers {
 		if strings.EqualFold(key, name) && len(values) > 0 {
