@@ -29,6 +29,7 @@ func effortServer(t *testing.T) (*httptest.Server, *providertest.Capture) {
 const effortModel = "z-ai/glm-5.3-flash"
 
 func TestChatCompletion_InjectsDefaultReasoningEffortWhenAbsent(t *testing.T) {
+	t.Setenv(defaultReasoningEffortEnvVar, "")
 	server, capture := effortServer(t)
 
 	_, err := newTestProvider(server.URL, server.Client()).ChatCompletion(context.Background(), &core.ChatRequest{
@@ -42,12 +43,15 @@ func TestChatCompletion_InjectsDefaultReasoningEffortWhenAbsent(t *testing.T) {
 }
 
 // An explicit client "none" becomes upstream "off" (see
-// TestNormalizeReasoningEffort) — but under ANY effort ceiling the request
-// was lowered by GoModel itself, so it must keep the documented floor:
-// the cheapest level every model accepts ("low"), never "off", which
-// glm/ember/kimi refuse. Without a ceiling the client's "none" goes
-// through as "off". An explicit client "off" is the caller's own word and
-// is never floored, with or without a ceiling.
+// TestNormalizeReasoningEffort) — and stays "off" under any ceiling
+// above "none": the gateway leaves a within-ceiling "none" untouched,
+// so it keeps the client's meaning. Under a "none" ceiling the adapter
+// cannot tell a gateway-rewritten "none" from a client's own, so both
+// keep the documented floor (the cheapest level every model accepts,
+// "low"), never "off", which glm/ember/kimi refuse. Without a ceiling
+// the client's "none" goes through as "off". An explicit client "off"
+// is the caller's own word and is never floored, with or without a
+// ceiling.
 func TestChatCompletion_NonesUnderCeilings(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -57,8 +61,8 @@ func TestChatCompletion_NonesUnderCeilings(t *testing.T) {
 	}{
 		{name: "none, no ceiling", effort: "none", want: "off"},
 		{name: "none, ceiling none", effort: "none", ceiling: "none", want: "low"},
-		{name: "none, ceiling minimal", effort: "none", ceiling: "minimal", want: "low"},
-		{name: "none, ceiling low", effort: "none", ceiling: "low", want: "low"},
+		{name: "none, ceiling minimal", effort: "none", ceiling: "minimal", want: "off"},
+		{name: "none, ceiling low", effort: "none", ceiling: "low", want: "off"},
 		{name: "off, no ceiling", effort: "off", want: "off"},
 		{name: "off, ceiling none", effort: "off", ceiling: "none", want: "off"},
 		{name: "off, ceiling low", effort: "off", ceiling: "low", want: "off"},
@@ -283,6 +287,30 @@ func TestResponses_InjectsDefaultReasoningEffort(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "low", capture.Last(t).JSON(t)["reasoning_effort"])
+}
+
+// TestChatCompletion_StripsAnthropicReplayOnChatRoute proves the chat
+// adapter drops anthropic replay on this OpenAI-shaped route: that
+// vendor is foreign here, so it must not reach upstream; the caller's
+// request stays untouched.
+func TestChatCompletion_StripsAnthropicReplayOnChatRoute(t *testing.T) {
+	server, capture := effortServer(t)
+
+	extra, err := core.MergeUnknownJSONFields(core.UnknownJSONFields{}, map[string]json.RawMessage{
+		core.ExtraContentField: json.RawMessage(`{"anthropic":{"thinking_blocks":[{"type":"thinking","thinking":"sig","signature":"x"}]}}`),
+	})
+	require.NoError(t, err)
+	req := &core.ChatRequest{
+		Model:    effortModel,
+		Messages: []core.Message{{Role: "user", Content: "hi", ExtraFields: extra}},
+	}
+
+	_, err = newTestProvider(server.URL, server.Client()).ChatCompletion(context.Background(), req)
+	require.NoError(t, err)
+
+	body := string(capture.Last(t).Body)
+	assert.NotContains(t, body, "thinking_blocks", "anthropic replay must not reach the chat route")
+	assert.Equal(t, string(extra.Lookup(core.ExtraContentField)), string(req.Messages[0].ExtraFields.Lookup(core.ExtraContentField)), "caller's request must not be mutated")
 }
 
 // TestChatCompletion_MessagesModelUnaffected pins that the injection lives
