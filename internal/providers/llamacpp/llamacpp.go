@@ -75,12 +75,11 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 // newPropsClient builds the client used for optional /props enrichment: no
 // retries and no circuit breaker, so a failing /props costs one request and
 // leaves the shared native-route budget untouched.
-func newPropsClient(providerName, baseURL string, opts providers.ProviderOptions, setHeader llmclient.HeaderSetter) *llmclient.Client {
-	return llmclient.NewWithOptionalHTTPClient(opts.HTTPClient, llmclient.Config{
+func newPropsClient(providerName, baseURL string, hooks llmclient.Hooks, httpClient *http.Client, setHeader llmclient.HeaderSetter) *llmclient.Client {
+	return llmclient.NewWithOptionalHTTPClient(httpClient, llmclient.Config{
 		ProviderName: providerName,
 		BaseURL:      providers.PassthroughBaseURL(baseURL),
-		Hooks:        opts.Hooks,
-		Headers:      opts.Headers,
+		Hooks:        hooks,
 	}, setHeader)
 }
 
