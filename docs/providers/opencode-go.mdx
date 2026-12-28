@@ -114,7 +114,7 @@ providers:
   my-zen:
     type: opencode_go
     base_url: https://example.com/v1
-    session_header: "CommandCode-Session-Id"
+    session_header: "X-Upstream-Session"
 ```
 
 The name is validated like static `headers` names: a credential, transport,
