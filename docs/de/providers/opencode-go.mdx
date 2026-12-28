@@ -48,16 +48,17 @@ OPENCODE_GO_MODELS=glm-5.1,kimi-k2.7-code,deepseek-v4-pro
 ## Endpunkte
 
 OpenCode Zen bedient die meisten Modelle über das OpenAI-artige `/chat/completions`
-(Bearer-Authentifizierung) und einige Modelle ausschließlich über den
+(Bearer-Authentifizierung) und einige Modelle über den
 Anthropic-nativen Endpunkt `/messages` (Authentifizierung über `x-api-key`). GoModel
 routet pro Modell:
 
 - **OpenAI-artige Modelle** (GLM, Kimi, DeepSeek, MiMo, MiniMax, die meisten
   Qwen-Modelle) gehen an `/chat/completions`. `/models` und `/v1/responses` (auf Chat
   Completions übersetzt) nutzen denselben Pfad.
-- **Reine Anthropic-Modelle** werden in den Dialekt der Anthropic Messages API
-  übersetzt und an `/messages` gesendet – so, wie GoModel bereits natives Anthropic
-  bedient. Beide Pfade werden auf dieselbe OpenAI-kompatible Response normalisiert,
+- **An `/messages` geroutete Modelle** werden in den Dialekt der Anthropic Messages API
+  übersetzt und dorthin gesendet – so, wie GoModel bereits natives Anthropic
+  bedient. Standardmäßig umfasst dies jede Claude-Generation (`claude-*`) plus
+  `qwen3.7-max`; letzteres bedient OpenCode Zen nur auf diesem Endpunkt. Beide Pfade werden auf dieselbe OpenAI-kompatible Response normalisiert,
   sodass Clients unabhängig vom gewählten Modell eine einheitliche Oberfläche sehen —
   ob sie nun `/v1/chat/completions` oder `/v1/messages` aufrufen.
 
@@ -68,6 +69,9 @@ vertrauenswürdigen Endpunkt-Metadaten pro Modell bereitstellt. Überschreibe si
 ```bash
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max
 ```
+
+Hinweis: Dieses Beispiel ersetzt die Standardmenge, sodass `claude-*` wieder auf
+die Chat-Form zurückfällt, sofern es nicht ebenfalls aufgeführt ist.
 
 <Note>
   Diese manuelle Aufteilung ist vorübergehend und wird durch metadatengesteuertes

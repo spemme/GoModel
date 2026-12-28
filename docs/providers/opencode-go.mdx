@@ -55,7 +55,7 @@ auth) and some models on the Anthropic-native `/messages` endpoint
 - **Models routed to `/messages`** are translated to the Anthropic Messages
   dialect and sent there, mirroring how GoModel already serves native
   Anthropic. By default this covers every Claude generation (`claude-*`) plus
-  `qwen3.7-max`, which OpenCode Zen serves only on that endpoint.
+  `qwen3.7-max`; the latter is served by OpenCode Zen only on that endpoint.
   Both paths normalize to the same OpenAI-compatible response, so clients see
   one consistent surface regardless of which model they pick — whether they call
   `/v1/chat/completions` or `/v1/messages`.

@@ -39,16 +39,18 @@ OPENCODE_GO_MODELS=glm-5.1,kimi-k2.7-code,deepseek-v4-pro
 
 ## 端点
 
-OpenCode Zen 在 OpenAI 风格的 `/chat/completions`（Bearer 认证）上提供大多数模型，另有少数模型仅在 Anthropic 原生的 `/messages` 端点（`x-api-key` 认证）上提供。GoModel 按模型进行路由：
+OpenCode Zen 在 OpenAI 风格的 `/chat/completions`（Bearer 认证）上提供大多数模型，另有部分模型通过 Anthropic 原生的 `/messages` 端点（`x-api-key` 认证）提供。GoModel 按模型进行路由：
 
 - **OpenAI 风格的模型**（GLM、Kimi、DeepSeek、MiMo、MiniMax 以及大多数 Qwen）发送到 `/chat/completions`。`/models` 和 `/v1/responses`（转换为聊天补全）使用同一路径。
-- **仅支持 Anthropic 格式的模型**会被转换为 Anthropic Messages 格式并发送到 `/messages`，这与 GoModel 处理原生 Anthropic 的方式一致。两条路径都会规范化为相同的兼容 OpenAI 的响应，因此无论客户端选择哪个模型，也无论调用的是 `/v1/chat/completions` 还是 `/v1/messages`，看到的都是一致的接口。
+- **路由到 `/messages` 的模型**会被转换为 Anthropic Messages 格式并发送到该端点，这与 GoModel 处理原生 Anthropic 的方式一致。默认包括每个 Claude 世代（`claude-*`）加 `qwen3.7-max`；后者在 OpenCode Zen 上仅通过该端点提供。两条路径都会规范化为相同的兼容 OpenAI 的响应，因此无论客户端选择哪个模型，也无论调用的是 `/v1/chat/completions` 还是 `/v1/messages`，看到的都是一致的接口。
 
 路由到 `/messages` 的模型集合目前需要手动维护（默认值：`claude-*` 加 `qwen3.7-max`），因为 OpenCode Zen 尚未提供可信的按模型端点元数据。需要时可以覆盖它：
 
 ```bash
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max
 ```
+
+注意：此示例会替换默认集合，因此除非同时列出 `claude-*`，否则它会回到 chat 形式。
 
 <Note>
   这种手动划分是临时措施；一旦上游模型列表能够区分端点，就会被基于元数据的路由所取代。
