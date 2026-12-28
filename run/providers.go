@@ -4,8 +4,10 @@ import (
 	"github.com/enterpilot/gomodel/config"
 	"github.com/enterpilot/gomodel/internal/observability"
 	"github.com/enterpilot/gomodel/internal/providers"
+	"github.com/enterpilot/gomodel/internal/providers/aimlapi"
 	"github.com/enterpilot/gomodel/internal/providers/anthropic"
 	"github.com/enterpilot/gomodel/internal/providers/assetfeed"
+	"github.com/enterpilot/gomodel/internal/providers/atlara"
 	"github.com/enterpilot/gomodel/internal/providers/audiocpp"
 	"github.com/enterpilot/gomodel/internal/providers/azure"
 	"github.com/enterpilot/gomodel/internal/providers/bailian"
@@ -20,6 +22,7 @@ import (
 	"github.com/enterpilot/gomodel/internal/providers/edenai"
 	"github.com/enterpilot/gomodel/internal/providers/elevenlabs"
 	"github.com/enterpilot/gomodel/internal/providers/fireworks"
+	"github.com/enterpilot/gomodel/internal/providers/fluence"
 	"github.com/enterpilot/gomodel/internal/providers/gemini"
 	"github.com/enterpilot/gomodel/internal/providers/githubcopilot"
 	"github.com/enterpilot/gomodel/internal/providers/groq"
@@ -27,11 +30,13 @@ import (
 	"github.com/enterpilot/gomodel/internal/providers/jev"
 	"github.com/enterpilot/gomodel/internal/providers/kilo"
 	"github.com/enterpilot/gomodel/internal/providers/kimicode"
+	"github.com/enterpilot/gomodel/internal/providers/kunavo"
 	"github.com/enterpilot/gomodel/internal/providers/llamacpp"
 	"github.com/enterpilot/gomodel/internal/providers/llmd"
 	"github.com/enterpilot/gomodel/internal/providers/meta"
 	"github.com/enterpilot/gomodel/internal/providers/minimax"
 	"github.com/enterpilot/gomodel/internal/providers/mistral"
+	"github.com/enterpilot/gomodel/internal/providers/nvidianim"
 	"github.com/enterpilot/gomodel/internal/providers/ollama"
 	"github.com/enterpilot/gomodel/internal/providers/openai"
 	"github.com/enterpilot/gomodel/internal/providers/opencodego"
@@ -61,8 +66,10 @@ func defaultProviderFactory(cfg *config.Config) *providers.ProviderFactory {
 	factory.Add(azure.Registration)
 	factory.Add(bailian.Registration)
 	factory.Add(oracle.Registration)
+	factory.Add(aimlapi.Registration)
 	factory.Add(anthropic.Registration)
 	factory.Add(assetfeed.Registration)
+	factory.Add(atlara.Registration)
 	factory.Add(audiocpp.Registration)
 	factory.Add(bedrock.Registration)
 	factory.Add(bedrockmantle.Registration)
@@ -75,6 +82,7 @@ func defaultProviderFactory(cfg *config.Config) *providers.ProviderFactory {
 	factory.Add(edenai.Registration)
 	factory.Add(elevenlabs.Registration)
 	factory.Add(fireworks.Registration)
+	factory.Add(fluence.Registration)
 	factory.Add(gemini.Registration)
 	factory.Add(githubcopilot.Registration)
 	factory.Add(vertex.Registration)
@@ -83,11 +91,13 @@ func defaultProviderFactory(cfg *config.Config) *providers.ProviderFactory {
 	factory.Add(jev.Registration)
 	factory.Add(kilo.Registration)
 	factory.Add(kimicode.Registration)
+	factory.Add(kunavo.Registration)
 	factory.Add(llamacpp.Registration)
 	factory.Add(llmd.Registration)
 	factory.Add(meta.Registration)
 	factory.Add(minimax.Registration)
 	factory.Add(mistral.Registration)
+	factory.Add(nvidianim.Registration)
 	factory.Add(ollama.Registration)
 	factory.Add(opencodego.Registration)
 	factory.Add(sglang.Registration)

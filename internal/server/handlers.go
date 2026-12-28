@@ -258,14 +258,28 @@ func (h *Handler) images() *imageService {
 	return svc
 }
 
+func (h *Handler) moderations() *moderationService {
+	svc := &moderationService{modelCallService: h.modelCalls()}
+	if h.logger != nil {
+		svc.logBodies = h.logger.Config().LogBodies
+	}
+	return svc
+}
+
 func (h *Handler) nativeResponses() *nativeResponseService {
 	return &nativeResponseService{
-		provider:                 h.provider,
-		modelResolver:            h.modelResolver,
-		modelAuthorizer:          h.modelAuthorizer,
-		workflowPolicyResolver:   h.workflowPolicyResolver,
-		translatedRequestPatcher: h.translatedRequestPatcher,
-		responseStore:            h.currentResponseStore(),
+		provider:             h.provider,
+		responseStore:        h.currentResponseStore(),
+		awaitPendingSnapshot: h.awaitPendingSnapshot,
+	}
+}
+
+func (h *Handler) awaitPendingSnapshot(ctx context.Context, id string) {
+	h.storesMu.RLock()
+	svc := h.translatedSvc
+	h.storesMu.RUnlock()
+	if svc != nil {
+		svc.awaitPendingSnapshot(ctx, id)
 	}
 }
 

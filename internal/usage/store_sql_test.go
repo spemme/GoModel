@@ -3,6 +3,8 @@ package usage
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -76,10 +78,10 @@ func TestBuildUsageInsert(t *testing.T) {
 	})
 
 	normalized := strings.Join(strings.Fields(query), " ")
-	wantQuery := "INSERT INTO usage (id, request_id, provider_id, timestamp, model, provider, provider_name, endpoint, user_path, session_id, cache_type, labels, input_tokens, output_tokens, total_tokens, rewrite_tokens_saved, rewrite_cost_saved, raw_data, input_cost, output_cost, total_cost, cost_source, costs_calculation_caveat, auth_key_id, markup_percent, markup_selector, billed_cost, billable, writer_id, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
+	wantQuery := "INSERT INTO usage (id, request_id, provider_id, timestamp, model, provider, provider_name, endpoint, user_path, session_id, cache_type, labels, input_tokens, output_tokens, total_tokens, rewrite_tokens_saved, rewrite_cost_saved, raw_data, input_cost, output_cost, total_cost, cost_source, costs_calculation_caveat, auth_key_id, markup_percent, markup_selector, billed_cost, billable, writer_id, written_at, routing_baseline_model, routing_cost_saved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
 	require.Equal(t, wantQuery, normalized)
 
-	require.Len(t, args, 60)
+	require.Len(t, args, 64)
 	require.Equal(t, "usage-1", args[0])
 	require.Equal(t, "primary-openai", args[6])
 	require.Equal(t, CostSourceModelPricing, args[21])
@@ -90,7 +92,9 @@ func TestBuildUsageInsert(t *testing.T) {
 	require.Equal(t, true, args[27], "billable defaults to true")
 	require.Equal(t, "writer-1", args[28])
 	require.Equal(t, int64(1_700_000_000_000_000), args[29])
-	require.Equal(t, "usage-2", args[30])
+	require.Empty(t, args[30])
+	require.Nil(t, args[31].(*float64), "routing_cost_saved")
+	require.Equal(t, "usage-2", args[32])
 	require.Equal(t, "session-1", args[9])
 	require.Equal(t, CacheTypeExact, args[10])
 	require.Equal(t, `["alpha","prod"]`, args[11])
@@ -98,17 +102,19 @@ func TestBuildUsageInsert(t *testing.T) {
 	require.Equal(t, &rewriteCostSaved, args[16])
 	require.Equal(t, now, args[3])
 	require.JSONEq(t, `{"cached_tokens":3}`, args[17].(string))
-	require.Nil(t, args[40])
-	require.Nil(t, args[41])
-	require.Equal(t, 0, args[45])
-	require.Nil(t, args[46].(*float64), "rewrite_cost_saved")
-	require.Nil(t, args[47], "raw_data")
-	require.Empty(t, args[53], "auth_key_id")
-	require.Nil(t, args[54].(*float64), "markup_percent")
-	require.Nil(t, args[56].(*float64), "billed_cost")
-	require.Equal(t, false, args[57], "billable")
-	require.Nil(t, args[58], "writer_id")
-	require.Nil(t, args[59], "written_at")
+	require.Nil(t, args[42])
+	require.Nil(t, args[43])
+	require.Equal(t, 0, args[47])
+	require.Nil(t, args[48].(*float64), "rewrite_cost_saved")
+	require.Nil(t, args[49], "raw_data")
+	require.Empty(t, args[55], "auth_key_id")
+	require.Nil(t, args[56].(*float64), "markup_percent")
+	require.Nil(t, args[58].(*float64), "billed_cost")
+	require.Equal(t, false, args[59], "billable")
+	require.Nil(t, args[60], "writer_id")
+	require.Nil(t, args[61], "written_at")
+	require.Empty(t, args[62])
+	require.Nil(t, args[63].(*float64), "routing_cost_saved")
 }
 
 func TestBuildUsageInsertWritesSQLiteTimestampsAsRFC3339Text(t *testing.T) {
@@ -322,4 +328,73 @@ func TestSQLStoreWriteBatchNamesEveryEntryWhenCanceled(t *testing.T) {
 
 func TestFailedEntriesErrorWithoutCauses(t *testing.T) {
 	assert.Equal(t, ErrPartialWrite.Error(), (&FailedEntriesError{}).Error())
+}
+
+func TestSQLStoreCleanupBatchesAndReclaimsSQLiteSpace(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "usage-reclaim.db")
+
+	rawStore, err := storage.NewSQLite(storage.SQLiteConfig{Path: dbPath})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawStore.Close() })
+
+	db, err := sqlx.NewSQLite(rawStore.DB())
+	require.NoError(t, err)
+
+	store, err := NewSQLStore(ctx, db, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	store.retentionDays = 1
+
+	now := time.Now().UTC()
+	expiredAt := now.AddDate(0, 0, -5)
+	bigPayload := map[string]any{"blob": strings.Repeat("u", 8192)}
+
+	const expiredCount = 250
+	entries := make([]*UsageEntry, 0, expiredCount+2)
+	for i := 1; i <= expiredCount; i++ {
+		entry := testUsageEntry(i)
+		entry.Timestamp = expiredAt
+		entry.RawData = bigPayload
+		entries = append(entries, entry)
+	}
+	for i := expiredCount + 1; i <= expiredCount+2; i++ {
+		entry := testUsageEntry(i)
+		entry.Timestamp = now
+		entries = append(entries, entry)
+	}
+	require.NoError(t, store.WriteBatch(ctx, entries))
+
+	_, err = db.Exec(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	peakInfo, err := os.Stat(dbPath)
+	require.NoError(t, err)
+	require.Greater(t, peakInfo.Size(), int64(1024*1024))
+
+	// Exercise multi-batch deletion explicitly with a small batch size first on
+	// half the rows, then verify full cleanup + SQLite file shrinking.
+	deletedBatch, err := deleteExpiredUsage(ctx, db, store.dialect, store.dialect.timeArg(now.AddDate(0, 0, -1)), 60)
+	require.NoError(t, err)
+	assert.Equal(t, int64(expiredCount), deletedBatch)
+	assert.Equal(t, 2, countUsageRows(t, db))
+
+	// Re-insert expired rows and run store.cleanup() end to end to verify
+	// automatic space reclamation shrinks the SQLite file.
+	require.NoError(t, store.WriteBatch(ctx, entries[:expiredCount]))
+	_, err = db.Exec(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	peakInfo, err = os.Stat(dbPath)
+	require.NoError(t, err)
+
+	store.cleanup()
+
+	assert.Equal(t, 2, countUsageRows(t, db))
+
+	var freelist int64
+	require.NoError(t, db.QueryRow(ctx, "PRAGMA freelist_count").Scan(&freelist))
+	assert.Zero(t, freelist)
+
+	afterInfo, err := os.Stat(dbPath)
+	require.NoError(t, err)
+	assert.Less(t, afterInfo.Size(), peakInfo.Size()/2, "expected usage cleanup to shrink SQLite DB file")
 }
