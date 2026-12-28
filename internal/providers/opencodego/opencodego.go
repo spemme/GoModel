@@ -153,12 +153,17 @@ func loadMessagesModelPatterns(instanceName string) []string {
 }
 
 // messagesModelsEnvKeys lists the variables loadMessagesModelPatterns
-// consults for one instance, most specific first.
+// consults for one instance, most specific first. Instances created from
+// suffixed env vars are named "<type>-<suffix>" by the factory, so one
+// leading OPENCODE_GO_ token is stripped before deriving the suffix
+// variable; without that the documented variable would double the type
+// prefix and silently never match.
 func messagesModelsEnvKeys(instanceName string) []string {
 	keys := []string{messagesModelsEnvVar}
 	name := strings.TrimSpace(strings.ToUpper(instanceName))
 	name = strings.ReplaceAll(name, "-", "_")
-	if name != "" && !strings.EqualFold(name, "OPENCODE_GO") {
+	name = strings.TrimPrefix(name, "OPENCODE_GO_")
+	if name != "" {
 		keys = append([]string{"OPENCODE_GO_" + name + "_MESSAGES_MODELS"}, keys...)
 	}
 	return keys

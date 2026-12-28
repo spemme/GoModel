@@ -83,7 +83,7 @@ Embedder 使用该 Provider 时也会发送它们。
 
 以下 Provider 类型完全不接受 `headers`：`bedrock` 和 `bedrock-mantle`（请求经由 AWS SDK 发送，未设置 Bedrock API 密钥时使用
 SigV4 签名，移除自身请求头的代理会破坏签名），以及订阅客户端 `chatgpt`、
-`github-copilot`、`kimicode` 和 `opencode_go`。
+`github-copilot` 和 `kimicode`。
 
 名称必须是合法的 HTTP 请求头名称，且不区分大小写时唯一。值不能为空，也不能包含换行符
 或 NUL。每个 Provider 最多 32 个请求头，名称和值合计最多 8 KiB。

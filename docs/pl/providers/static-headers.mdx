@@ -95,8 +95,7 @@ dozwolone.
 
 Te typy providerów w ogóle odrzucają `headers`: `bedrock` i `bedrock-mantle`
 (żądania idą przez AWS SDK i są podpisywane SigV4, o ile nie ustawiono klucza
-API Bedrock, więc proxy, które usuwa własny nagłówek, psuje podpis) oraz klienci subskrypcyjni `chatgpt`, `github-copilot`, `kimicode` i
-`opencode_go`.
+API Bedrock, więc proxy, które usuwa własny nagłówek, psuje podpis) oraz klienci subskrypcyjni `chatgpt`, `github-copilot` i `kimicode`.
 
 Nazwy muszą być poprawnymi nazwami nagłówków HTTP i unikalne bez względu na
 wielkość liter. Wartości nie mogą być puste ani zawierać znaków nowej linii lub

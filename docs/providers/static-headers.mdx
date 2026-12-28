@@ -83,6 +83,7 @@ that names the header, never its value.
 | `gemini` | `x-goog-user-project` | Set from the Google credentials. |
 | `vertex` | `x-goog-user-project`, `anthropic-version` | Set from the Google credentials and the Anthropic adapter. |
 | `openrouter` | `X-Session-Id` | Set per request from the detected session. |
+| `opencode_go` | `x-opencode-session`, `x-opencode-client`, `User-Agent`, `anthropic-version`, `anthropic-beta` | Set by the adapter; a configured value would shadow the resolved session header or break the Messages route. |
 | `llmd` | `x-llm-d-inference-objective`, `x-llm-d-inference-fairness-id`, `x-gateway-inference-objective`, `x-gateway-inference-fairness-id` | Set from `inference_objective` and the user path. |
 
 Edge-gateway keys are the exception to the credential rule, since they
@@ -93,7 +94,7 @@ authenticate GoModel to the proxy rather than to the provider:
 These provider types refuse `headers` entirely: `bedrock` and `bedrock-mantle`
 (requests go through the AWS SDK and are SigV4-signed unless a Bedrock API key
 is set, so a proxy that strips its own header breaks the signature), and the subscription clients `chatgpt`, `github-copilot`,
-`kimicode`, and `opencode_go`.
+`kimicode`.
 
 Names must be valid HTTP header names and unique ignoring case. Values must
 not be empty or contain line breaks or NUL. A provider takes at most 32 headers

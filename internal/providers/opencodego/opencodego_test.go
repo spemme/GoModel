@@ -165,3 +165,28 @@ func TestMessagesModels_PerInstanceEnvWinsOverShared(t *testing.T) {
 	assert.True(t, viaShared.usesMessages("env-model"))
 	assert.False(t, viaShared.usesMessages("claude-sonnet-5"))
 }
+
+func TestUsesMessages_NamespacedVariants(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "claude-*, vendor/model-x")
+	p := newTestProvider("", nil)
+
+	assert.True(t, p.usesMessages("vendor/model-x"))
+	assert.True(t, p.usesMessages("opencode_go/vendor/model-x"))
+	assert.True(t, p.usesMessages("claude-sonnet-5"))
+	assert.True(t, p.usesMessages("opencode_go/claude-sonnet-5"))
+	assert.False(t, p.usesMessages("glm-5.1"))
+}
+
+func TestMessagesModels_EnvSuffixInstanceName(t *testing.T) {
+	// Instances created from suffixed env vars are named
+	// "opencode_go-<suffix>" by the factory; the per-instance variable
+	// must still be the documented single-prefix form.
+	t.Setenv(messagesModelsEnvVar, "")
+	t.Setenv("OPENCODE_GO_MY_ZEN_MESSAGES_MODELS", "claude-*")
+	p := New(providers.ProviderConfig{
+		APIKey: "sk-a", BaseURL: "https://a.invalid/v1",
+	}, providers.ProviderOptions{Name: "opencode_go-my-zen"}).(*Provider)
+
+	assert.Equal(t, []string{"claude-*"}, p.messagesModels)
+	assert.True(t, p.usesMessages("claude-sonnet-5"))
+}
