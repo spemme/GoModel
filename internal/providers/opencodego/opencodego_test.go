@@ -146,3 +146,22 @@ func TestRegistration_ReservesAdapterHeaders(t *testing.T) {
 	}
 	require.NoError(t, factory.ValidateHeaders("opencode_go", map[string]string{"x-cmd-zdr": "1"}))
 }
+
+func TestMessagesModels_PerInstanceEnvWinsOverShared(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "env-model")
+	t.Setenv("OPENCODE_GO_MY_ZEN_MESSAGES_MODELS", "claude-*")
+	// Two instances of the same type with different per-instance lists must
+	// not share the process-wide fallback: the suffixed variable wins.
+	viaInstance := New(providers.ProviderConfig{
+		APIKey: "sk-a", BaseURL: "https://a.invalid/v1",
+	}, providers.ProviderOptions{Name: "my-zen"}).(*Provider)
+	viaShared := New(providers.ProviderConfig{
+		APIKey: "sk-b", BaseURL: "https://b.invalid/v1",
+	}, providers.ProviderOptions{Name: "other-zen"}).(*Provider)
+
+	assert.True(t, viaInstance.usesMessages("claude-sonnet-5"))
+	assert.False(t, viaInstance.usesMessages("env-model"),
+		"the per-instance variable replaces the shared fallback")
+	assert.True(t, viaShared.usesMessages("env-model"))
+	assert.False(t, viaShared.usesMessages("claude-sonnet-5"))
+}

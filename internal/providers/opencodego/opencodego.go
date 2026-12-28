@@ -24,11 +24,12 @@ import (
 const defaultBaseURL = "https://opencode.ai/zen/go/v1"
 
 // messagesModelsEnvVar names a comma-separated override list of model IDs that
-// must be routed to the Anthropic-native /messages endpoint. The adapter
-// reads it once per New() from the process environment, so every
-// opencode_go instance in one gateway shares the same list; per-instance
-// deviation is not possible. Entries containing "*" are globs, others
-// match exactly; "none" disables the routing.
+// must be routed to the Anthropic-native /messages endpoint. It is a
+// shared fallback: a per-instance OPENCODE_GO_<INSTANCE>_MESSAGES_MODELS
+// variable wins over it, so two opencode_go instances pointed at different
+// dual-shape upstreams can still route differently. Entries
+// containing "*" are globs, others match exactly; "none" disables the
+// routing.
 const messagesModelsEnvVar = "OPENCODE_GO_MESSAGES_MODELS"
 
 // defaultMessagesModels lists the model IDs OpenCode Zen serves ONLY on its
@@ -100,7 +101,7 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 	return &Provider{
 		ChatCompatible: chat,
 		messages:       messages,
-		messagesModels: loadMessagesModelPatterns(),
+		messagesModels: loadMessagesModelPatterns(opts.Name),
 		headers:        headers,
 		defaultEffort:  defaultEffort,
 	}
@@ -121,27 +122,46 @@ func compatibleConfig(baseURL string, headers func(context.Context) http.Header,
 	}
 }
 
-// loadMessagesModelPatterns resolves the /messages pattern list from
-// OPENCODE_GO_MESSAGES_MODELS, a comma-separated list of exact model ids
-// and "*" globs. An unset or empty parsed override (blank entries such as
-// ",") falls back to the adapter default, so a malformed env value can
-// never silently disable routing; "none" (case-insensitive) disables it
-// explicitly. A glob that does not compile is dropped with a warning
-// instead of silently never matching. The track lives in the adapter on
-// purpose: only this dual-shape upstream needs it.
-func loadMessagesModelPatterns() []string {
-	raw := strings.TrimSpace(os.Getenv(messagesModelsEnvVar))
-	if raw == "" {
+// loadMessagesModelPatterns resolves the /messages pattern list for one
+// provider instance. Precedence: a per-instance variable
+// OPENCODE_GO_<INSTANCE>_MESSAGES_MODELS (instance name uppercased, "-"
+// folded to "_") wins; the shared OPENCODE_GO_MESSAGES_MODELS is the
+// fallback; unset or empty-parsed values keep the adapter default, so a
+// malformed value can never silently disable routing. "none"
+// (case-insensitive) disables routing for that instance. A glob that does
+// not compile is dropped with a warning instead of silently never
+// matching.
+func loadMessagesModelPatterns(instanceName string) []string {
+	for _, key := range messagesModelsEnvKeys(instanceName) {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		if strings.EqualFold(raw, "none") {
+			return []string{}
+		}
+		if patterns := cleanModelPatterns(strings.Split(raw, ",")); len(patterns) > 0 {
+			return patterns
+		}
+		// Set but empty-parsed (","): keep looking is wrong here — the
+		// operator clearly set the variable; fall through to the default
+		// rather than the shared fallback so a typo cannot silently
+		// widen another instance's list.
 		return append([]string(nil), defaultMessagesModels...)
 	}
-	if strings.EqualFold(raw, "none") {
-		return []string{}
+	return append([]string(nil), defaultMessagesModels...)
+}
+
+// messagesModelsEnvKeys lists the variables loadMessagesModelPatterns
+// consults for one instance, most specific first.
+func messagesModelsEnvKeys(instanceName string) []string {
+	keys := []string{messagesModelsEnvVar}
+	name := strings.TrimSpace(strings.ToUpper(instanceName))
+	name = strings.ReplaceAll(name, "-", "_")
+	if name != "" && !strings.EqualFold(name, "OPENCODE_GO") {
+		keys = append([]string{"OPENCODE_GO_" + name + "_MESSAGES_MODELS"}, keys...)
 	}
-	patterns := cleanModelPatterns(strings.Split(raw, ","))
-	if len(patterns) == 0 {
-		return append([]string(nil), defaultMessagesModels...)
-	}
-	return patterns
+	return keys
 }
 
 // cleanModelPatterns trims entries, drops blanks, and drops globs that do
@@ -167,22 +187,35 @@ func cleanModelPatterns(entries []string) []string {
 }
 
 // usesMessages reports whether a model must be served through the Anthropic
-// /messages endpoint. It matches on the bare model ID, tolerating an
-// "opencode_go/" provider prefix. An entry containing "*" is a glob;
-// any other entry must match the bare id exactly.
+// /messages endpoint. Patterns match the full model id first, so a
+// namespaced entry such as "vendor/model-x" works; the bare id (after the
+// last "/") is tried second, tolerating an "opencode_go/" provider prefix
+// on the request. An entry containing "*" is a glob; any other entry must
+// match exactly.
 func (p *Provider) usesMessages(model string) bool {
-	if i := strings.LastIndex(model, "/"); i >= 0 {
-		model = model[i+1:]
+	candidates := []string{model}
+	// Strip only the known provider prefix ("opencode_go/"), never every
+	// slash segment: a namespaced entry such as "vendor/model-x" must be
+	// able to match the full id first, and "opencode_go/vendor/model-x"
+	// must still resolve to it.
+	if stripped, ok := strings.CutPrefix(model, "opencode_go/"); ok {
+		candidates = append(candidates, stripped)
 	}
-	for _, pattern := range p.messagesModels {
-		if !strings.Contains(pattern, "*") {
-			if pattern == model {
+	// Bare id last, for entries written without any namespace.
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		candidates = append(candidates, model[i+1:])
+	}
+	for _, candidate := range candidates {
+		for _, pattern := range p.messagesModels {
+			if !strings.Contains(pattern, "*") {
+				if pattern == candidate {
+					return true
+				}
+				continue
+			}
+			if ok, err := path.Match(pattern, candidate); err == nil && ok {
 				return true
 			}
-			continue
-		}
-		if ok, err := path.Match(pattern, model); err == nil && ok {
-			return true
 		}
 	}
 	return false

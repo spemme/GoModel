@@ -66,12 +66,16 @@ metadata. Override it when needed:
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max
 ```
 
-Entries are exact model ids, or globs when they contain `*` (for example
-`claude-*` routes every Claude generation to `/messages`). An invalid glob is
-dropped with a warning, an empty value keeps the default, and `none` disables
-the routing. The variable is read from the process environment when each
-provider instance is built, so all `opencode_go` instances in one gateway
-share the same list.
+Entries are exact model ids (namespaced ids such as `vendor/model-x` match
+in full), or globs when they contain `*` (for example `claude-*` routes
+every Claude generation to `/messages`). An invalid glob is dropped with a
+warning, an empty value keeps the default, and `none` disables the routing.
+
+The list can differ per instance through a suffixed variable: an instance
+named `my-zen` reads `OPENCODE_GO_MY_ZEN_MESSAGES_MODELS` first and falls
+back to the shared `OPENCODE_GO_MESSAGES_MODELS`, so two `opencode_go`
+instances pointed at different dual-shape upstreams can route differently.
+`none` in either variable disables the routing for that instance.
 
 <Note>
   This manual split is temporary and will be replaced by metadata-driven routing
