@@ -68,6 +68,8 @@ func TestStreamChatCompletion_RoutesByModel(t *testing.T) {
 		{"openai-style", "glm-5.1", "/chat/completions"},
 		{"anthropic-style", "qwen3.7-max", "/messages"},
 		{"prefixed anthropic-style", "opencode_go/qwen3.7-max", "/messages"},
+		{"default claude-family", "claude-haiku-5-5", "/messages"},
+		{"prefixed default claude-family", "opencode_go/claude-haiku-5-5", "/messages"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -61,9 +61,9 @@ routet pro Modell:
   sodass Clients unabhängig vom gewählten Modell eine einheitliche Oberfläche sehen —
   ob sie nun `/v1/chat/completions` oder `/v1/messages` aufrufen.
 
-Die Menge der Modelle, die nur über `/messages` erreichbar sind, wird derzeit manuell
-gepflegt (Standard: `qwen3.7-max`), weil OpenCode Zen noch keine Endpunkt-Metadaten
-pro Modell bereitstellt. Überschreibe sie bei Bedarf:
+Die Menge der an `/messages` gerouteten Modelle wird derzeit manuell
+gepflegt (Standard: `claude-*` plus `qwen3.7-max`), weil OpenCode Zen noch keine
+vertrauenswürdigen Endpunkt-Metadaten pro Modell bereitstellt. Überschreibe sie bei Bedarf:
 
 ```bash
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max

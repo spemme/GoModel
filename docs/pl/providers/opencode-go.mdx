@@ -57,9 +57,9 @@ OpenCode Zen obsługuje większość modeli na `/chat/completions` w stylu OpenA
   klienty widzą jedną spójną powierzchnię niezależnie od wybranego modelu – czy
   wywołują `/v1/chat/completions`, czy `/v1/messages`.
 
-Zestaw modeli dostępnych tylko przez `/messages` jest obecnie utrzymywany ręcznie
-(domyślnie: `qwen3.7-max`), ponieważ OpenCode Zen nie udostępnia jeszcze metadanych
-endpointów dla poszczególnych modeli. W razie potrzeby nadpisz go:
+Zestaw modeli kierowanych do `/messages` jest obecnie utrzymywany ręcznie
+(domyślnie: `claude-*` plus `qwen3.7-max`), ponieważ OpenCode Zen nie udostępnia jeszcze
+wiarygodnych metadanych endpointów dla poszczególnych modeli. W razie potrzeby nadpisz go:
 
 ```bash
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max
