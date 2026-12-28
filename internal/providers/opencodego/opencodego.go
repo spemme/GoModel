@@ -32,13 +32,19 @@ const defaultBaseURL = "https://opencode.ai/zen/go/v1"
 // routing.
 const messagesModelsEnvVar = "OPENCODE_GO_MESSAGES_MODELS"
 
-// defaultMessagesModels lists the model IDs OpenCode Zen serves ONLY on its
-// Anthropic-native /messages endpoint — /chat/completions rejects them with
-// "not supported for format oa-compat". This is a temporary hardcoded set;
-// upstream does not yet expose per-model endpoint metadata, so the split is
-// maintained here and can be overridden with OPENCODE_GO_MESSAGES_MODELS until
-// metadata-driven routing replaces it.
-var defaultMessagesModels = []string{"qwen3.7-max"}
+// defaultMessagesModels lists the model patterns this adapter routes to the
+// Anthropic-native /messages endpoint by default. qwen3.7-max is served only
+// there by OpenCode Zen (chat/completions rejects it). The claude-* glob
+// covers every Claude generation: upstream may serve some of them on the
+// chat shape too (and translates when it does), but the native Messages
+// dialect is the documented route for the family and stays correct for
+// dual-shape upstreams that refuse Claude on chat. This is a temporary
+// hardcoded set; upstream does not yet expose per-model endpoint metadata
+// the gateway can trust for routing, so the split is maintained here and
+// can be overridden per instance (OPENCODE_GO_<INSTANCE>_MESSAGES_MODELS)
+// or process-wide (OPENCODE_GO_MESSAGES_MODELS) until metadata-driven
+// routing replaces it.
+var defaultMessagesModels = []string{"claude-*", "qwen3.7-max"}
 
 // Registration provides factory registration for the OpenCode Go provider.
 // The "opencode_go" type derives OPENCODE_GO_API_KEY, OPENCODE_GO_BASE_URL, and

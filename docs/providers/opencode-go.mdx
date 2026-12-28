@@ -58,9 +58,10 @@ auth) and a few models only on the Anthropic-native `/messages` endpoint
   one consistent surface regardless of which model they pick — whether they call
   `/v1/chat/completions` or `/v1/messages`.
 
-The set of `/messages`-only models is currently maintained manually (default:
-`qwen3.7-max`) because OpenCode Zen does not yet expose per-model endpoint
-metadata. Override it when needed:
+The set of models routed to `/messages` is currently maintained manually
+(default: `claude-*` plus `qwen3.7-max`) because OpenCode Zen does not yet
+expose per-model endpoint metadata the gateway can trust for routing.
+Override it when needed:
 
 ```bash
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max

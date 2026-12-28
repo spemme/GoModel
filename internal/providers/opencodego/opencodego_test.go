@@ -190,3 +190,15 @@ func TestMessagesModels_EnvSuffixInstanceName(t *testing.T) {
 	assert.Equal(t, []string{"claude-*"}, p.messagesModels)
 	assert.True(t, p.usesMessages("claude-sonnet-5"))
 }
+
+func TestMessagesModels_DefaultCoversClaudeGlob(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "")
+	p := New(providers.ProviderConfig{
+		APIKey: "sk-test", BaseURL: "https://example.invalid/v1",
+	}, providers.ProviderOptions{}).(*Provider)
+
+	assert.True(t, p.usesMessages("claude-haiku-5-5"))
+	assert.True(t, p.usesMessages("claude-opus-5"))
+	assert.True(t, p.usesMessages("qwen3.7-max"))
+	assert.False(t, p.usesMessages("glm-5.1"))
+}
