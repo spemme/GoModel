@@ -69,6 +69,13 @@ type ProviderConfig struct {
 	// APIKeyProxySources[i] names where APIKeyProxyURLs[i] was configured, as
 	// APIKeySources names a key. Set by configuration resolution.
 	APIKeyProxySources []string
+	// SessionHeader is the resolved session_header setting (see
+	// RawProviderConfig.SessionHeader). Empty keeps the adapter default.
+	SessionHeader string
+	// MessagesModels is the resolved messages_models pattern list. Nil
+	// (unset) keeps the adapter default; a non-nil empty list disables
+	// /messages routing for the provider.
+	MessagesModels []string
 	// Headers are the operator's static headers for this provider, resolved
 	// and validated (see validateProviderHeaders). Every client the provider
 	// builds sends them last, on calls to the provider's API only.
@@ -369,6 +376,8 @@ func buildProviderConfig(raw config.RawProviderConfig, global config.ResilienceC
 		ProxyURL:                 strings.TrimSpace(raw.Proxy.URL),
 		APIKeyProxyURLs:          raw.Proxy.KeyURLs,
 		Headers:                  raw.Headers,
+		SessionHeader:            strings.TrimSpace(raw.SessionHeader),
+		MessagesModels:           raw.MessagesModels,
 		Models:                   config.ProviderModelIDs(raw.Models),
 		ModelsMode:               config.NormalizeConfiguredProviderModelsMode(raw.ModelsMode),
 		ModelMetadataOverrides:   config.ProviderModelMetadataOverrides(raw.Models),

@@ -49,6 +49,19 @@ type RawProviderConfig struct {
 	// references; names do not. Set it via `headers:` or `<PROVIDER>_HEADERS`
 	// (a JSON object, which replaces the YAML map).
 	Headers map[string]string `yaml:"headers,omitempty" export:"secret"`
+	// SessionHeader is the name of the header under which this provider
+	// expects the per-request session id. Empty keeps the adapter's own
+	// header (for opencode_go: x-opencode-session). Only provider types
+	// that route a session header (currently opencode_go) read it. Set it
+	// via `session_header:` or `<PROVIDER>_SESSION_HEADER_NAME`.
+	SessionHeader string `yaml:"session_header" export:"secret"`
+	// MessagesModels lists the model patterns that must be routed to the
+	// Anthropic-native /messages endpoint. An entry containing "*" is a
+	// glob; any other entry matches a model id exactly. Unset keeps the
+	// adapter's built-in list; an explicit empty list disables the
+	// /messages routing. Only opencode_go reads it. Set it via
+	// `messages_models:` or `<PROVIDER>_MESSAGES_MODELS`.
+	MessagesModels []string `yaml:"messages_models,omitempty"`
 	// InferenceObjective is the trusted llm-d InferenceObjective name injected
 	// into outbound requests. It is ignored by provider types other than llmd.
 	InferenceObjective string `yaml:"inference_objective"`

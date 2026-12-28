@@ -223,3 +223,45 @@ func TestLoadSessionHeaderEnabled(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestHeaders_CustomSessionHeaderName(t *testing.T) {
+	t.Setenv(sessionHeaderEnvVar, "")
+	t.Setenv(messagesModelsEnvVar, "")
+	server, capture := headerServer(t)
+	ctx := core.WithSessionID(context.Background(), "detected-1")
+	ctx = snapshotContext(ctx, map[string][]string{
+		"CommandCode-Session-Id": {"cc-inbound"},
+	})
+	provider := New(providers.ProviderConfig{
+		APIKey: "sk-test", BaseURL: server.URL,
+		SessionHeader: "CommandCode-Session-Id",
+	}, providers.ProviderOptions{})
+
+	_, err := provider.ChatCompletion(ctx, chatRequest("glm-5.1"))
+	require.NoError(t, err)
+
+	got := capture.Last(t).Header
+	assert.Equal(t, "cc-inbound", got.Get("CommandCode-Session-Id"))
+	assert.NotContains(t, got, http.CanonicalHeaderKey(sessionHeader))
+}
+
+func TestSessionID_StrippedSourceSuppressesDetectedFallback(t *testing.T) {
+	ctx := core.WithSessionID(context.Background(), "detected")
+	ctx = snapshotContext(ctx, map[string][]string{"X-Session-Id": {"raw-1"}})
+	ctx = core.WithTaggingStripHeaders(ctx, map[string]struct{}{"X-Session-Id": {}})
+
+	assert.Empty(t, sessionID(ctx, "CommandCode-Session-Id"),
+		"a stripped source header must not resurrect through the detected fallback")
+}
+
+func TestSessionID_DropsOverlongAndNonPrintable(t *testing.T) {
+	ctx := snapshotContext(context.Background(), map[string][]string{
+		"CommandCode-Session-Id": {strings.Repeat("a", 300), "ok-id"},
+	})
+	assert.Equal(t, "ok-id", sessionID(ctx, "CommandCode-Session-Id"))
+
+	ctx2 := snapshotContext(context.Background(), map[string][]string{
+		"CommandCode-Session-Id": {"bad\tid"},
+	})
+	assert.Empty(t, sessionID(ctx2, "CommandCode-Session-Id"))
+}

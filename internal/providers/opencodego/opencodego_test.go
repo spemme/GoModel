@@ -95,3 +95,28 @@ func TestMessagesModels_EnvOverride(t *testing.T) {
 	assert.False(t, p.usesMessages("qwen3.7-max"))
 	assert.True(t, p.usesMessages("opencode_go/foo-model"))
 }
+
+func TestMessagesModels_GlobPatternsViaConfig(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "")
+	provider := New(providers.ProviderConfig{
+		APIKey: "sk-test", BaseURL: "https://example.invalid/v1",
+		MessagesModels: []string{"claude-*", "qwen3.7-max"},
+	}, providers.ProviderOptions{}).(*Provider)
+
+	assert.True(t, provider.usesMessages("claude-sonnet-5"))
+	assert.True(t, provider.usesMessages("claude-opus-4-1"))
+	assert.True(t, provider.usesMessages("opencode_go/claude-haiku-4-5"))
+	assert.True(t, provider.usesMessages("qwen3.7-max"))
+	assert.False(t, provider.usesMessages("glm-5.1"))
+}
+
+func TestMessagesModels_EmptyListDisablesRouting(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "")
+	provider := New(providers.ProviderConfig{
+		APIKey: "sk-test", BaseURL: "https://example.invalid/v1",
+		MessagesModels: []string{},
+	}, providers.ProviderOptions{}).(*Provider)
+
+	assert.False(t, provider.usesMessages("qwen3.7-max"))
+	assert.False(t, provider.usesMessages("claude-sonnet-5"))
+}

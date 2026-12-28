@@ -48,10 +48,14 @@ func loadSessionHeaderEnabled() bool {
 }
 
 // requestHeaders returns the per-request identification headers OpenCode Zen
-// expects from a gateway: x-opencode-session (when enabled and a session is
+// expects from a gateway: the session header (when enabled and a session is
 // known), x-opencode-client, and a non-generic User-Agent. The same set is
-// applied on both the /chat/completions and /messages paths.
-func requestHeaders(sessionEnabled bool) func(context.Context) http.Header {
+// applied on both the /chat/completions and /messages paths. headerName is
+// the configured session_header setting; empty keeps the adapter default.
+func requestHeaders(sessionEnabled bool, headerName string) func(context.Context) http.Header {
+	if headerName == "" {
+		headerName = sessionHeader
+	}
 	userAgent := "gomodel/" + version.Version
 	return func(ctx context.Context) http.Header {
 		headers := make(http.Header, 3)
@@ -62,8 +66,8 @@ func requestHeaders(sessionEnabled bool) func(context.Context) http.Header {
 		}
 		headers.Set(clientHeader, client)
 		if sessionEnabled {
-			if id := sessionID(ctx); id != "" {
-				headers.Set(sessionHeader, id)
+			if id := sessionID(ctx, headerName); id != "" {
+				headers.Set(headerName, id)
 			}
 		}
 		return headers
@@ -78,22 +82,58 @@ func chatRequestHeaders(fn func(context.Context) http.Header) func(context.Conte
 	}
 }
 
-// sessionID resolves the value for x-opencode-session. A client that already
-// speaks OpenCode Zen's dialect (OpenCode itself, pi, …) sends the header and
+// sessionID resolves the value for the session header named headerName. A
+// client that already speaks the upstream's dialect sends that header and
 // its value is forwarded verbatim; otherwise the session id GoModel detected
 // (X-Session-Id, Claude Code's session, a body field, or the content-derived
 // auto id) stands in, so any coding agent gets cache affinity for free.
-func sessionID(ctx context.Context) string {
-	if id := inboundHeader(ctx, sessionHeader); id != "" {
+// Values outside printable ASCII or longer than 256 characters are dropped,
+// falling through to the next source instead of producing an upstream 400.
+// The context fallback is suppressed when a stripped (do-not-pass) source
+// header carried a usable value, so an operator's strip order is honoured.
+func sessionID(ctx context.Context, headerName string) string {
+	if id := usableSessionID(inboundHeader(ctx, headerName)); id != "" {
 		return id
 	}
-	return core.SessionIDFromContext(ctx)
+	detected := usableSessionID(core.SessionIDFromContext(ctx))
+	if detected == "" {
+		return ""
+	}
+	for _, name := range sessionSourceHeaders {
+		if blockedUpstreamHeader(ctx, name) && rawInboundHeader(ctx, name) != "" {
+			return ""
+		}
+	}
+	return detected
 }
 
-// inboundHeader returns the first usable value of name on the captured
-// inbound request, or "" when absent. Values carrying line breaks are
-// ignored so a client cannot inject headers upstream.
-func inboundHeader(ctx context.Context, name string) string {
+// sessionSourceHeaders are the header names the session detector can derive
+// an id from. A do-not-pass mark on any of these, while it carries a usable
+// value, suppresses the detected fallback above.
+var sessionSourceHeaders = []string{
+	"X-Session-Id",
+	"X-Opencode-Session",
+	"X-Claude-Code-Session-Id",
+	"Session-Id",
+	"Session_id",
+	"X-Litellm-Session-Id",
+	"Helicone-Session-Id",
+	"Agent-Session-Id",
+}
+
+// blockedUpstreamHeader reports whether the captured inbound request marks
+// name do-not-pass, so the context fallback must not resurrect a value the
+// operator already ordered stripped.
+func blockedUpstreamHeader(ctx context.Context, name string) bool {
+	_, blocked := core.TaggingStripHeadersFromContext(ctx)[http.CanonicalHeaderKey(name)]
+	return blocked
+}
+
+// rawInboundHeader returns the first usable value of name in the captured
+// snapshot without the do-not-pass filter: the guard above needs the value
+// the detector saw, including stripped ones, to decide whether the detected
+// id came from that header.
+func rawInboundHeader(ctx context.Context, name string) string {
 	snapshot := core.GetRequestSnapshot(ctx)
 	if snapshot == nil {
 		return ""
@@ -104,7 +144,56 @@ func inboundHeader(ctx context.Context, name string) string {
 		}
 		for _, value := range values {
 			value = strings.TrimSpace(value)
-			if value != "" && !strings.ContainsAny(value, "\r\n") {
+			if value != "" && !strings.ContainsAny(value, "\r\n") && usableSessionID(value) != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// maxSessionIDLen bounds a forwarded session id. It is the limit Command
+// Code documents ("any printable ASCII text up to 256 characters") and a
+// safe cap for the OpenCode Zen default as well.
+const maxSessionIDLen = 256
+
+// usableSessionID reports whether id is printable ASCII of at most 256
+// characters. A value outside that set is dropped, falling through to the
+// next source.
+func usableSessionID(id string) string {
+	if len(id) > maxSessionIDLen {
+		return ""
+	}
+	for _, r := range id {
+		if r < 0x20 || r > 0x7e {
+			return ""
+		}
+	}
+	return id
+}
+
+// inboundHeader returns the first usable value of name on the captured
+// inbound request, or "" when absent. Headers an operator marked do-not-pass
+// (tagging strip set) are never read back upstream, values carrying line
+// breaks are ignored so a client cannot inject headers, and a value
+// sessionID would reject (overlong or non-printable) does not shadow a later
+// usable duplicate.
+func inboundHeader(ctx context.Context, name string) string {
+	snapshot := core.GetRequestSnapshot(ctx)
+	if snapshot == nil {
+		return ""
+	}
+	strip := core.TaggingStripHeadersFromContext(ctx)
+	for key, values := range snapshot.HeadersView() {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		if _, blocked := strip[http.CanonicalHeaderKey(key)]; blocked {
+			continue
+		}
+		for _, value := range values {
+			value = strings.TrimSpace(value)
+			if value != "" && !strings.ContainsAny(value, "\r\n") && usableSessionID(value) != "" {
 				return value
 			}
 		}

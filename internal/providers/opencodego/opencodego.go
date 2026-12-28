@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/enterpilot/gomodel/internal/core"
@@ -41,8 +42,6 @@ var Registration = providers.Registration{
 	New:  New,
 	Discovery: providers.DiscoveryConfig{
 		DefaultBaseURL: defaultBaseURL,
-		// A subscription client: the vendor endpoint expects fixed headers.
-		HeadersUnsupported: true,
 	},
 }
 
@@ -66,7 +65,7 @@ type messagesProvider interface {
 type Provider struct {
 	*openai.ChatCompatible
 	messages       messagesProvider
-	messagesModels map[string]struct{}
+	messagesModels []string
 	// headers yields the session/client identification headers (session.go).
 	// Typed requests receive them through the ChatCompatible and Anthropic
 	// hooks; Passthrough merges them under the caller's opaque headers.
@@ -80,7 +79,7 @@ var _ core.Provider = (*Provider)(nil)
 // New creates a new OpenCode Go provider.
 func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Provider {
 	baseURL := providers.ResolveBaseURL(cfg.BaseURL, defaultBaseURL)
-	headers := requestHeaders(loadSessionHeaderEnabled())
+	headers := requestHeaders(loadSessionHeaderEnabled(), cfg.SessionHeader)
 	defaultEffort := loadDefaultReasoningEffort()
 	chat := openai.NewChatCompatible(cfg.APIKey, opts, compatibleConfig(baseURL, headers, defaultEffort))
 	// opts carries the shared keyring, so the /messages client rotates in step
@@ -92,7 +91,7 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 	return &Provider{
 		ChatCompatible: chat,
 		messages:       messages,
-		messagesModels: loadMessagesModels(),
+		messagesModels: loadMessagesModelPatterns(cfg.MessagesModels),
 		headers:        headers,
 		defaultEffort:  defaultEffort,
 	}
@@ -113,31 +112,62 @@ func compatibleConfig(baseURL string, headers func(context.Context) http.Header,
 	}
 }
 
-// loadMessagesModels returns the set of model IDs routed to /messages, using the
-// OPENCODE_GO_MESSAGES_MODELS override when present.
-func loadMessagesModels() map[string]struct{} {
-	ids := defaultMessagesModels
-	if override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar)); override != "" {
-		ids = strings.Split(override, ",")
-	}
-	set := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if id = strings.TrimSpace(id); id != "" {
-			set[id] = struct{}{}
+// loadMessagesModelPatterns resolves the /messages pattern list. Precedence:
+// an explicit provider messages_models list wins; an empty parsed override
+// (unset, blank, or entries that are all empty such as ",") falls back to
+// the adapter default, so a malformed env value can never silently disable
+// routing; otherwise OPENCODE_GO_MESSAGES_MODELS overrides the default. A
+// nil list (the field unset) keeps the adapter default. An entry is a glob
+// when it contains "*", otherwise an exact model id.
+func loadMessagesModelPatterns(configured []string) []string {
+	if configured != nil {
+		patterns := cleanModelPatterns(configured)
+		if len(patterns) > 0 || len(configured) == 0 {
+			return patterns
 		}
 	}
-	return set
+	if override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar)); override != "" {
+		if patterns := cleanModelPatterns(strings.Split(override, ",")); len(patterns) > 0 {
+			return patterns
+		}
+	}
+	return append([]string(nil), defaultMessagesModels...)
+}
+
+// cleanModelPatterns trims entries and drops blanks. An unbalanced "[" is
+// kept only as an exact entry: it never matches as a glob, so routing the
+// model to /messages on a typo would hide behind a silent no-op.
+func cleanModelPatterns(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // usesMessages reports whether a model must be served through the Anthropic
 // /messages endpoint. It matches on the bare model ID, tolerating an
-// "opencode_go/" provider prefix.
+// "opencode_go/" provider prefix. An entry containing "*" is a glob;
+// any other entry must match the bare id exactly.
 func (p *Provider) usesMessages(model string) bool {
 	if i := strings.LastIndex(model, "/"); i >= 0 {
 		model = model[i+1:]
 	}
-	_, ok := p.messagesModels[model]
-	return ok
+	for _, pattern := range p.messagesModels {
+		if !strings.Contains(pattern, "*") {
+			if pattern == model {
+				return true
+			}
+			continue
+		}
+		if ok, err := path.Match(pattern, model); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ChatCompletion routes Anthropic-only models to /messages and everything else
