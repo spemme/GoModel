@@ -546,6 +546,45 @@ func TestApplyProviderEnvVars_LLMDControls(t *testing.T) {
 	}
 }
 
+func TestApplyProviderEnvVars_SessionHeaderName(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      map[string]string
+		raw      map[string]config.RawProviderConfig
+		provider string
+		want     string
+	}{
+		{
+			name:     "session header name from env",
+			env:      map[string]string{"OPENAI_API_KEY": "sk-env", "OPENAI_SESSION_HEADER_NAME": "CommandCode-Session-Id"},
+			provider: "openai",
+			want:     "CommandCode-Session-Id",
+		},
+		{
+			name:     "adapter toggle is not consumed as a header name",
+			env:      map[string]string{"OPENAI_API_KEY": "sk-env", "OPENAI_SESSION_HEADER": "false"},
+			provider: "openai",
+		},
+		{
+			name:     "env overrides yaml name",
+			env:      map[string]string{"OPENAI_API_KEY": "sk-env", "OPENAI_SESSION_HEADER_NAME": "X-Env"},
+			raw:      map[string]config.RawProviderConfig{"openai": {Type: "openai", APIKey: "sk-yaml", SessionHeader: "X-Yaml"}},
+			provider: "openai",
+			want:     "X-Env",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			merged, _, err := applyProviderEnvVars(t.Context(), nil, tt.raw, testDiscoveryConfigs, os.Environ())
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, merged[tt.provider].SessionHeader)
+		})
+	}
+}
+
 func TestApplyProviderEnvVars_SessionStickyKeys(t *testing.T) {
 	disabled := false
 	tests := []struct {

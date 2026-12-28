@@ -64,7 +64,7 @@ func validateProviderHeaders(providers map[string]ProviderConfig, discovery map[
 		if err := validateHeaders(cfg.Type, discovery[cfg.Type], cfg.Headers); err != nil {
 			return fmt.Errorf("providers.%s.%w", name, err)
 		}
-		if err := validateSessionHeader(cfg.Type, discovery[cfg.Type], cfg.SessionHeader); err != nil {
+		if err := validateSessionHeader(cfg.Type, discovery[cfg.Type], cfg.SessionHeader, cfg.Headers); err != nil {
 			return fmt.Errorf("providers.%s.%w", name, err)
 		}
 	}
@@ -74,8 +74,13 @@ func validateProviderHeaders(providers map[string]ProviderConfig, discovery map[
 // validateSessionHeader checks one provider's configured session header
 // name against the same denies as validateHeaders, plus the type's
 // reserved headers. An empty name keeps the adapter default and needs no
-// check.
-func validateSessionHeader(providerType string, spec DiscoveryConfig, name string) error {
+// check. Edge-proxy credential headers (Helicone-Auth and friends) are
+// refused here even though validateHeaders allows them in `headers`:
+// forwarding an inbound proxy credential verbatim as a session id would
+// leak it to the provider. A name that also appears in the provider's
+// static `headers` is refused too: the static value is applied last and
+// would silently shadow the resolved session id on every request.
+func validateSessionHeader(providerType string, spec DiscoveryConfig, name string, headers map[string]string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil
@@ -85,8 +90,10 @@ func validateSessionHeader(providerType string, spec DiscoveryConfig, name strin
 	}
 	canonical := core.CanonicalProviderHeaderName(name)
 	switch {
-	case core.IsProviderCredentialHeader(name):
+	case core.IsCredentialHeader(name):
 		return fmt.Errorf("session_header.%s: header carries a credential and cannot be a session header", name)
+	case headerInMap(canonical, headers):
+		return fmt.Errorf("session_header.%s: header is also set in headers and would be shadowed by it", name)
 	case core.IsProviderHeaderReserved(name):
 		return fmt.Errorf("session_header.%s: header is set by GoModel and cannot be a session header", name)
 	case headerReservedForType(spec, canonical):
@@ -160,6 +167,17 @@ func headerReservedForType(spec DiscoveryConfig, canonical string) bool {
 	return slices.ContainsFunc(spec.ReservedHeaders, func(reserved string) bool {
 		return strings.EqualFold(reserved, canonical)
 	})
+}
+
+// headerInMap reports whether canonical (already canonicalized) appears
+// in headers under any casing, reading "_" as "-" like the deny checks.
+func headerInMap(canonical string, headers map[string]string) bool {
+	for name := range headers {
+		if core.CanonicalProviderHeaderName(name) == canonical {
+			return true
+		}
+	}
+	return false
 }
 
 func providerHeaderPath(provider, header string) string {

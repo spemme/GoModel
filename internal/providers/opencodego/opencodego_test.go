@@ -111,14 +111,38 @@ func TestMessagesModels_NoneDisablesRouting(t *testing.T) {
 	t.Setenv(messagesModelsEnvVar, "none")
 	p := newTestProvider("", nil)
 
+	assert.Empty(t, p.messagesModels, "none must produce an empty pattern list")
 	assert.False(t, p.usesMessages("qwen3.7-max"))
 	assert.False(t, p.usesMessages("claude-sonnet-5"))
+	assert.False(t, p.usesMessages("none"), "the literal none must not become an exact-match pattern")
+}
+
+func TestMessagesModels_EmptyOverrideKeepsDefault(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, ",")
+	p := newTestProvider("", nil)
+
+	assert.True(t, p.usesMessages("qwen3.7-max"), "an empty parsed override falls back to the default")
 }
 
 func TestMessagesModels_BrokenGlobIsDropped(t *testing.T) {
-	t.Setenv(messagesModelsEnvVar, "claude-[9]*, glm-5.1")
+	// "claude-[9*" has an unbalanced character class: path.Match errors.
+	t.Setenv(messagesModelsEnvVar, "claude-[9*, glm-5.1")
 	p := newTestProvider("", nil)
 
-	assert.False(t, p.usesMessages("claude-sonnet-5"), "a glob that does not compile must not match")
+	assert.Equal(t, []string{"glm-5.1"}, p.messagesModels,
+		"a glob that does not compile must be dropped, not kept")
+	assert.False(t, p.usesMessages("claude-sonnet-5"))
 	assert.True(t, p.usesMessages("glm-5.1"))
+}
+
+func TestRegistration_ReservesAdapterHeaders(t *testing.T) {
+	factory := providers.NewProviderFactory()
+	factory.Add(Registration)
+
+	for _, name := range []string{"x-opencode-session", "x-opencode-client", "anthropic-version", "anthropic-beta", "User-Agent"} {
+		err := factory.ValidateHeaders("opencode_go", map[string]string{name: "x"})
+		require.Error(t, err, "%s must be reserved for opencode_go", name)
+		assert.Contains(t, err.Error(), "is set by GoModel for opencode_go providers")
+	}
+	require.NoError(t, factory.ValidateHeaders("opencode_go", map[string]string{"x-cmd-zdr": "1"}))
 }

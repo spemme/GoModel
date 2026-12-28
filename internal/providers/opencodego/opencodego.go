@@ -24,7 +24,11 @@ import (
 const defaultBaseURL = "https://opencode.ai/zen/go/v1"
 
 // messagesModelsEnvVar names a comma-separated override list of model IDs that
-// must be routed to the Anthropic-native /messages endpoint.
+// must be routed to the Anthropic-native /messages endpoint. The adapter
+// reads it once per New() from the process environment, so every
+// opencode_go instance in one gateway shares the same list; per-instance
+// deviation is not possible. Entries containing "*" are globs, others
+// match exactly; "none" disables the routing.
 const messagesModelsEnvVar = "OPENCODE_GO_MESSAGES_MODELS"
 
 // defaultMessagesModels lists the model IDs OpenCode Zen serves ONLY on its

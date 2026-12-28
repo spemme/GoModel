@@ -66,6 +66,13 @@ metadata. Override it when needed:
 OPENCODE_GO_MESSAGES_MODELS=qwen3.7-max
 ```
 
+Entries are exact model ids, or globs when they contain `*` (for example
+`claude-*` routes every Claude generation to `/messages`). An invalid glob is
+dropped with a warning, an empty value keeps the default, and `none` disables
+the routing. The variable is read from the process environment when each
+provider instance is built, so all `opencode_go` instances in one gateway
+share the same list.
+
 <Note>
   This manual split is temporary and will be replaced by metadata-driven routing
   once the upstream model list distinguishes endpoints.
@@ -97,6 +104,23 @@ Disable session forwarding only if upstream asks you to:
 ```bash
 OPENCODE_GO_SESSION_HEADER=false
 ```
+
+Point the adapter at another dual-shape upstream by naming its session
+header. `session_header` is a per-provider setting (also settable via
+`<PROVIDER>_SESSION_HEADER_NAME`); empty keeps `x-opencode-session`:
+
+```yaml
+providers:
+  my-zen:
+    type: opencode_go
+    base_url: https://example.com/v1
+    session_header: "CommandCode-Session-Id"
+```
+
+The name is validated like static `headers` names: a credential, transport,
+or gateway-owned header is refused at startup. Values outside printable
+ASCII or longer than 256 characters are dropped per request, falling
+through to the detected session instead of producing an upstream error.
 
 ## Reasoning
 

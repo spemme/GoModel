@@ -456,7 +456,7 @@ func TestValidateSessionHeader(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateSessionHeader("test", tt.spec, tt.header)
+			err := validateSessionHeader("test", tt.spec, tt.header, nil)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -465,4 +465,40 @@ func TestValidateSessionHeader(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateSessionHeader_RefusesEdgeCredentialsAndHeaderCollision(t *testing.T) {
+	err := validateSessionHeader("test", DiscoveryConfig{}, "Helicone-Auth", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session_header.Hel"+"icone-Auth")
+}
+
+func TestValidateSessionHeader_RefusesNameAlsoInStaticHeaders(t *testing.T) {
+	err := validateSessionHeader("test", DiscoveryConfig{}, "X-Session-Id", map[string]string{"x_session_id": "static"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session_header.X-Session-Id: header is also set in headers")
+}
+
+func TestInit_StopsOnInvalidSessionHeader(t *testing.T) {
+	built := false
+	factory := NewProviderFactory()
+	factory.Add(Registration{
+		Type: "test",
+		New: func(ProviderConfig, ProviderOptions) core.Provider {
+			built = true
+			return &initTestProvider{}
+		},
+	})
+
+	_, err := Init(t.Context(), &config.LoadResult{
+		Config: &config.Config{Cache: config.CacheConfig{Model: config.ModelCacheConfig{
+			RefreshInterval: 1,
+			Local:           &config.LocalCacheConfig{CacheDir: t.TempDir()},
+		}}},
+		RawProviders: map[string]config.RawProviderConfig{"edge": {Type: "test", APIKey: "k", SessionHeader: "Authorization"}},
+		Secrets:      config.NewSecrets(),
+	}, factory)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "providers.edge.session_header.Authorization")
+	assert.False(t, built, "a provider must not be built with a refused session_header")
 }

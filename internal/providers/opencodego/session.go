@@ -93,7 +93,8 @@ func chatRequestHeaders(fn func(context.Context) http.Header) func(context.Conte
 // The context fallback is suppressed when a stripped (do-not-pass) source
 // header carried a usable value, so an operator's strip order is honoured.
 func sessionID(ctx context.Context, headerName string) string {
-	if id := usableSessionID(inboundHeader(ctx, headerName)); id != "" {
+	// inboundHeader already applies the usableSessionID filter.
+	if id := inboundHeader(ctx, headerName); id != "" {
 		return id
 	}
 	detected := usableSessionID(core.SessionIDFromContext(ctx))

@@ -921,6 +921,10 @@ providers:
   opencode_go:
     type: opencode_go
     api_key: "${OPENCODE_GO_API_KEY}"
+    # Optional: name of the header under which the session id is sent to
+    # this upstream (default: x-opencode-session). Only adapters that
+    # route a session header read it.
+    # session_header: "CommandCode-Session-Id"
 
   ollama:
     type: ollama
