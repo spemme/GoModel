@@ -115,7 +115,6 @@ const (
 	providerEnvFieldProxyURL
 	providerEnvFieldHeaders
 	providerEnvFieldSessionHeader
-	providerEnvFieldMessagesModels
 	providerEnvFieldSessionStickyKeys
 	providerEnvFieldBillable
 	providerEnvFieldInferenceObjective
@@ -176,12 +175,7 @@ type providerEnvValues struct {
 	// adapter as its boolean on/off toggle, so the name gets its own
 	// variable instead of breaking existing toggles such as
 	// OPENCODE_GO_SESSION_HEADER=false.
-	SessionHeader string
-	// MessagesModels is the `<PROVIDER>_MESSAGES_MODELS` value: a
-	// comma-separated list of exact names and "*" globs. Nil means unset;
-	// a set-but-empty parsed list (",") keeps the adapter default, the
-	// same rule the adapter applies to its older per-type variable.
-	MessagesModels       []string
+	SessionHeader        string
 	InferenceObjective   string
 	Models               []string
 	ModelsMode           string
@@ -332,7 +326,6 @@ func (v providerEnvValues) empty() bool {
 		strings.TrimSpace(v.ProxyURL) == "" &&
 		v.Headers == nil &&
 		strings.TrimSpace(v.SessionHeader) == "" &&
-		v.MessagesModels == nil &&
 		strings.TrimSpace(v.InferenceObjective) == "" &&
 		len(v.VertexLabels) == 0 &&
 		v.SessionStickyKeys == nil &&
@@ -488,8 +481,6 @@ func (v *providerEnvValues) setField(field providerEnvField, index int, key, val
 		v.Headers = headers
 	case providerEnvFieldSessionHeader:
 		v.SessionHeader = value
-	case providerEnvFieldMessagesModels:
-		v.MessagesModels = parseCSVEnvList(value)
 	case providerEnvFieldSessionStickyKeys:
 		if parsed, err := strconv.ParseBool(strings.TrimSpace(value)); err == nil {
 			v.SessionStickyKeys = &parsed
@@ -580,7 +571,6 @@ func parseProviderEnvKey(prefix, key string, spec DiscoveryConfig) (string, prov
 		{name: "PROXY_URL", field: providerEnvFieldProxyURL},
 		{name: "HEADERS", field: providerEnvFieldHeaders},
 		{name: "SESSION_HEADER_NAME", field: providerEnvFieldSessionHeader},
-		{name: "MESSAGES_MODELS", field: providerEnvFieldMessagesModels},
 		{name: "API_VERSION", field: providerEnvFieldAPIVersion},
 		{name: "BASE_URL", field: providerEnvFieldBaseURL},
 		{name: "AUTH_TYPE", field: providerEnvFieldAuthType},
@@ -794,7 +784,6 @@ func (v providerEnvValues) rawConfig(providerType string, spec DiscoveryConfig) 
 		Proxy:                    config.ProviderProxy{URL: v.ProxyURL},
 		Headers:                  v.Headers,
 		SessionHeader:            v.SessionHeader,
-		MessagesModels:           v.MessagesModels,
 		InferenceObjective:       v.InferenceObjective,
 		FairnessFromUserPath:     v.FairnessFromUserPath,
 		Models:                   rawProviderModelsFromIDs(v.Models),
@@ -870,9 +859,6 @@ func overlayProviderEnvValues(existing config.RawProviderConfig, values provider
 	}
 	if values.SessionHeader != "" {
 		existing.SessionHeader = values.SessionHeader
-	}
-	if values.MessagesModels != nil {
-		existing.MessagesModels = values.MessagesModels
 	}
 	if values.InferenceObjective != "" {
 		existing.InferenceObjective = values.InferenceObjective
@@ -969,8 +955,6 @@ func (v providerEnvValues) withoutFieldsSetBy(existing config.RawProviderConfig)
 	drop("billable", providerEnvFieldBillable, v.Billable != nil, existing.Billable != nil, func() { v.Billable = nil })
 	drop("fairness_from_user_path", providerEnvFieldFairnessFromUserPath, v.FairnessFromUserPath != nil, existing.FairnessFromUserPath != nil, func() { v.FairnessFromUserPath = nil })
 	drop("headers", providerEnvFieldHeaders, v.Headers != nil, len(existing.Headers) > 0, func() { v.Headers = nil })
-	drop("session_header", providerEnvFieldSessionHeader, v.SessionHeader != "", providerValueSet(existing.SessionHeader), func() { v.SessionHeader = "" })
-	drop("messages_models", providerEnvFieldMessagesModels, v.MessagesModels != nil, len(existing.MessagesModels) > 0, func() { v.MessagesModels = nil })
 	drop("vertex_labels", providerEnvFieldVertexLabels, len(v.VertexLabels) > 0, len(existing.VertexLabels) > 0, func() { v.VertexLabels = nil })
 	drop("models", providerEnvFieldModels, len(v.Models) > 0, rawProviderHasResolvedModel(existing), func() { v.Models = nil })
 	drop("model_filter.include", providerEnvFieldModelFilterInclude, len(v.ModelFilterInclude) > 0, len(existing.ModelFilter.Include) > 0, func() { v.ModelFilterInclude = nil })

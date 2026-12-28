@@ -332,6 +332,7 @@ var plainCredentialLookalikes = map[string]bool{
 	"session.headers.header":                            true,
 	"version_check.url":                                 true,
 	"providers.*.service_account_file":                  true,
+	"providers.*.session_header":                        true,
 	"providers.*.workload_identity.identity_token_file": true,
 	"server.tls_key_file":                               true,
 	"http.tls.client_key_file":                          true,

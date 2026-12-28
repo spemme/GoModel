@@ -53,12 +53,44 @@ func rejectUnsetHeaderPlaceholders(candidates map[string]config.RawProviderConfi
 
 // validateProviderHeaders checks the resolved `headers` of every provider
 // against the rules of its type (see validateHeaders), naming the provider.
+// It also validates each provider's session_header name: that name decides
+// under which header the resolved session id is forwarded, after the auth
+// setter ran, so an unvalidated credential name (Authorization, x-api-key)
+// would leak the client's inbound value upstream instead of the provider
+// key, and an invalid name would fail every request at send time.
 func validateProviderHeaders(providers map[string]ProviderConfig, discovery map[string]DiscoveryConfig) error {
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
 		cfg := providers[name]
 		if err := validateHeaders(cfg.Type, discovery[cfg.Type], cfg.Headers); err != nil {
 			return fmt.Errorf("providers.%s.%w", name, err)
 		}
+		if err := validateSessionHeader(cfg.Type, discovery[cfg.Type], cfg.SessionHeader); err != nil {
+			return fmt.Errorf("providers.%s.%w", name, err)
+		}
+	}
+	return nil
+}
+
+// validateSessionHeader checks one provider's configured session header
+// name against the same denies as validateHeaders, plus the type's
+// reserved headers. An empty name keeps the adapter default and needs no
+// check.
+func validateSessionHeader(providerType string, spec DiscoveryConfig, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if !httpguts.ValidHeaderFieldName(name) {
+		return fmt.Errorf("session_header: %q is not a valid header name", name)
+	}
+	canonical := core.CanonicalProviderHeaderName(name)
+	switch {
+	case core.IsProviderCredentialHeader(name):
+		return fmt.Errorf("session_header.%s: header carries a credential and cannot be a session header", name)
+	case core.IsProviderHeaderReserved(name):
+		return fmt.Errorf("session_header.%s: header is set by GoModel and cannot be a session header", name)
+	case headerReservedForType(spec, canonical):
+		return fmt.Errorf("session_header.%s: header is set by GoModel for %s providers and cannot be a session header", name, providerType)
 	}
 	return nil
 }

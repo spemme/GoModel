@@ -265,3 +265,39 @@ func TestSessionID_DropsOverlongAndNonPrintable(t *testing.T) {
 	})
 	assert.Empty(t, sessionID(ctx2, "CommandCode-Session-Id"))
 }
+
+func TestSessionID_StrippedHeaderWithoutValueKeepsDetectedFallback(t *testing.T) {
+	ctx := core.WithSessionID(context.Background(), "detected")
+	ctx = core.WithTaggingStripHeaders(ctx, map[string]struct{}{"X-Session-Id": {}})
+
+	assert.Equal(t, "detected", sessionID(ctx, "CommandCode-Session-Id"),
+		"a blocked source header with no usable value must not suppress the fallback")
+}
+
+func TestInboundHeader_SkipsStrippedConfiguredHeader(t *testing.T) {
+	ctx := snapshotContext(context.Background(), map[string][]string{
+		"CommandCode-Session-Id": {"should-not-forward"},
+	})
+	ctx = core.WithTaggingStripHeaders(ctx, map[string]struct{}{"Commandcode-Session-Id": {}})
+
+	assert.Empty(t, inboundHeader(ctx, "CommandCode-Session-Id"))
+	assert.Empty(t, sessionID(ctx, "CommandCode-Session-Id"))
+}
+
+func TestRequestHeaders_CustomSessionHeaderOnMessagesPath(t *testing.T) {
+	t.Setenv(sessionHeaderEnvVar, "")
+	t.Setenv(messagesModelsEnvVar, "")
+	server, capture := headerServer(t)
+	ctx := core.WithSessionID(context.Background(), "detected-2")
+	provider := New(providers.ProviderConfig{
+		APIKey: "sk-test", BaseURL: server.URL,
+		SessionHeader: "CommandCode-Session-Id",
+	}, providers.ProviderOptions{})
+
+	_, err := provider.ChatCompletion(ctx, chatRequest("qwen3.7-max"))
+	require.NoError(t, err)
+
+	got := capture.Last(t)
+	assert.Equal(t, "/messages", got.Path)
+	assert.Equal(t, "detected-2", got.Header.Get("CommandCode-Session-Id"))
+}

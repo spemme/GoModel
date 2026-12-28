@@ -5,6 +5,7 @@ package opencodego
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -42,6 +43,10 @@ var Registration = providers.Registration{
 	New:  New,
 	Discovery: providers.DiscoveryConfig{
 		DefaultBaseURL: defaultBaseURL,
+		// The adapter sets these itself; a configured `headers` entry may
+		// not replace them (a wrong anthropic-version breaks /messages,
+		// x-opencode-session would shadow the resolved session header).
+		ReservedHeaders: []string{"anthropic-version", "anthropic-beta", sessionHeader, clientHeader, "User-Agent"},
 	},
 }
 
@@ -91,7 +96,7 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 	return &Provider{
 		ChatCompatible: chat,
 		messages:       messages,
-		messagesModels: loadMessagesModelPatterns(cfg.MessagesModels),
+		messagesModels: loadMessagesModelPatterns(),
 		headers:        headers,
 		defaultEffort:  defaultEffort,
 	}
@@ -112,38 +117,47 @@ func compatibleConfig(baseURL string, headers func(context.Context) http.Header,
 	}
 }
 
-// loadMessagesModelPatterns resolves the /messages pattern list. Precedence:
-// an explicit provider messages_models list wins; an empty parsed override
-// (unset, blank, or entries that are all empty such as ",") falls back to
-// the adapter default, so a malformed env value can never silently disable
-// routing; otherwise OPENCODE_GO_MESSAGES_MODELS overrides the default. A
-// nil list (the field unset) keeps the adapter default. An entry is a glob
-// when it contains "*", otherwise an exact model id.
-func loadMessagesModelPatterns(configured []string) []string {
-	if configured != nil {
-		patterns := cleanModelPatterns(configured)
-		if len(patterns) > 0 || len(configured) == 0 {
-			return patterns
-		}
+// loadMessagesModelPatterns resolves the /messages pattern list from
+// OPENCODE_GO_MESSAGES_MODELS, a comma-separated list of exact model ids
+// and "*" globs. An unset or empty parsed override (blank entries such as
+// ",") falls back to the adapter default, so a malformed env value can
+// never silently disable routing; "none" (case-insensitive) disables it
+// explicitly. A glob that does not compile is dropped with a warning
+// instead of silently never matching. The track lives in the adapter on
+// purpose: only this dual-shape upstream needs it.
+func loadMessagesModelPatterns() []string {
+	raw := strings.TrimSpace(os.Getenv(messagesModelsEnvVar))
+	if raw == "" {
+		return append([]string(nil), defaultMessagesModels...)
 	}
-	if override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar)); override != "" {
-		if patterns := cleanModelPatterns(strings.Split(override, ",")); len(patterns) > 0 {
-			return patterns
-		}
+	if strings.EqualFold(raw, "none") {
+		return []string{}
 	}
-	return append([]string(nil), defaultMessagesModels...)
+	patterns := cleanModelPatterns(strings.Split(raw, ","))
+	if len(patterns) == 0 {
+		return append([]string(nil), defaultMessagesModels...)
+	}
+	return patterns
 }
 
-// cleanModelPatterns trims entries and drops blanks. An unbalanced "[" is
-// kept only as an exact entry: it never matches as a glob, so routing the
-// model to /messages on a typo would hide behind a silent no-op.
+// cleanModelPatterns trims entries, drops blanks, and drops globs that do
+// not compile (path.Match error) with a warning: a broken pattern that
+// silently never matches would route its models to /chat/completions and
+// surface as an upstream 400 far from the typo that caused it.
 func cleanModelPatterns(entries []string) []string {
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		e = strings.TrimSpace(e)
-		if e != "" {
-			out = append(out, e)
+		if e == "" {
+			continue
 		}
+		if strings.Contains(e, "*") {
+			if _, err := path.Match(e, ""); err != nil {
+				slog.Warn("ignoring invalid messages model glob", "pattern", e)
+				continue
+			}
+		}
+		out = append(out, e)
 	}
 	return out
 }

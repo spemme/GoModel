@@ -96,27 +96,29 @@ func TestMessagesModels_EnvOverride(t *testing.T) {
 	assert.True(t, p.usesMessages("opencode_go/foo-model"))
 }
 
-func TestMessagesModels_GlobPatternsViaConfig(t *testing.T) {
-	t.Setenv(messagesModelsEnvVar, "")
-	provider := New(providers.ProviderConfig{
-		APIKey: "sk-test", BaseURL: "https://example.invalid/v1",
-		MessagesModels: []string{"claude-*", "qwen3.7-max"},
-	}, providers.ProviderOptions{}).(*Provider)
+func TestMessagesModels_GlobPatternsViaEnv(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "claude-*, qwen3.7-max")
+	p := newTestProvider("", nil)
 
-	assert.True(t, provider.usesMessages("claude-sonnet-5"))
-	assert.True(t, provider.usesMessages("claude-opus-4-1"))
-	assert.True(t, provider.usesMessages("opencode_go/claude-haiku-4-5"))
-	assert.True(t, provider.usesMessages("qwen3.7-max"))
-	assert.False(t, provider.usesMessages("glm-5.1"))
+	assert.True(t, p.usesMessages("claude-sonnet-5"))
+	assert.True(t, p.usesMessages("claude-opus-4-1"))
+	assert.True(t, p.usesMessages("opencode_go/claude-haiku-4-5"))
+	assert.True(t, p.usesMessages("qwen3.7-max"))
+	assert.False(t, p.usesMessages("glm-5.1"))
 }
 
-func TestMessagesModels_EmptyListDisablesRouting(t *testing.T) {
-	t.Setenv(messagesModelsEnvVar, "")
-	provider := New(providers.ProviderConfig{
-		APIKey: "sk-test", BaseURL: "https://example.invalid/v1",
-		MessagesModels: []string{},
-	}, providers.ProviderOptions{}).(*Provider)
+func TestMessagesModels_NoneDisablesRouting(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "none")
+	p := newTestProvider("", nil)
 
-	assert.False(t, provider.usesMessages("qwen3.7-max"))
-	assert.False(t, provider.usesMessages("claude-sonnet-5"))
+	assert.False(t, p.usesMessages("qwen3.7-max"))
+	assert.False(t, p.usesMessages("claude-sonnet-5"))
+}
+
+func TestMessagesModels_BrokenGlobIsDropped(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "claude-[9]*, glm-5.1")
+	p := newTestProvider("", nil)
+
+	assert.False(t, p.usesMessages("claude-sonnet-5"), "a glob that does not compile must not match")
+	assert.True(t, p.usesMessages("glm-5.1"))
 }

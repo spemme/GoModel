@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/enterpilot/gomodel/internal/core"
+	"github.com/enterpilot/gomodel/internal/session"
 	"github.com/enterpilot/gomodel/internal/version"
 )
 
@@ -108,18 +109,14 @@ func sessionID(ctx context.Context, headerName string) string {
 }
 
 // sessionSourceHeaders are the header names the session detector can derive
-// an id from. A do-not-pass mark on any of these, while it carries a usable
-// value, suppresses the detected fallback above.
-var sessionSourceHeaders = []string{
-	"X-Session-Id",
-	"X-Opencode-Session",
-	"X-Claude-Code-Session-Id",
-	"Session-Id",
-	"Session_id",
-	"X-Litellm-Session-Id",
-	"Helicone-Session-Id",
-	"Agent-Session-Id",
-}
+// an id from, taken from the detector registry itself so the guard cannot
+// drift from the built-in rules. A do-not-pass mark on any of these, while
+// it carries a usable value, suppresses the detected fallback above.
+// Operator-configured session.headers rules are not in this set: the
+// detector's effective rule list is not carried on the request context, so
+// a stripped custom source header can still resurrect through the detected
+// fallback. That residual is fail-closed for the built-ins only.
+var sessionSourceHeaders = session.BuiltinHeaderNames()
 
 // blockedUpstreamHeader reports whether the captured inbound request marks
 // name do-not-pass, so the context fallback must not resurrect a value the

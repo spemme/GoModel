@@ -438,3 +438,31 @@ func TestRouterRealtimeTargetsCarryProviderHeaders(t *testing.T) {
 		assert.Equal(t, http.Header{"Authorization": {"Bearer test"}}, target.Headers)
 	})
 }
+
+func TestValidateSessionHeader(t *testing.T) {
+	tests := []struct {
+		name    string
+		header  string
+		spec    DiscoveryConfig
+		wantErr string
+	}{
+		{name: "empty keeps adapter default"},
+		{name: "plain session name", header: "CommandCode-Session-Id"},
+		{name: "authorization is a credential", header: "Authorization", wantErr: "session_header.Authorization: header carries a credential"},
+		{name: "x-api-key is a credential", header: "x-api-key", wantErr: "session_header.x-api-key: header carries a credential"},
+		{name: "host is reserved", header: "Host", wantErr: "session_header.Host: header is set by GoModel"},
+		{name: "type reserved", header: "X-Session-Id", spec: DiscoveryConfig{ReservedHeaders: []string{"X-Session-Id"}}, wantErr: "session_header.X-Session-Id: header is set by GoModel for"},
+		{name: "invalid name", header: "Bad Name", wantErr: "session_header: \"Bad Name\" is not a valid header name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateSessionHeader("test", tt.spec, tt.header)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+			}
+		})
+	}
+}

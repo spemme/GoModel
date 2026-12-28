@@ -68,6 +68,25 @@ func BuiltinRules() []Rule {
 	return rules
 }
 
+// HeaderRuleNames returns the header names of every header rule in rules,
+// in registry order. Providers that must know which inbound headers the
+// detector can see (for example to honour a do-not-pass mark on a source
+// header) derive their set from here instead of copying the registry.
+func HeaderRuleNames(rules []Rule) []string {
+	var names []string
+	for _, rule := range rules {
+		if rule.Source == SourceHeader && rule.Header != "" {
+			names = append(names, rule.Header)
+		}
+	}
+	return names
+}
+
+// BuiltinHeaderNames returns the header names of the built-in registry.
+func BuiltinHeaderNames() []string {
+	return HeaderRuleNames(builtinRules)
+}
+
 const maxSessionIDLength = 200
 
 var sessionUUIDRegex = regexp.MustCompile(`session_([0-9a-fA-F-]{36})`)
