@@ -192,8 +192,8 @@ func TestMessagesModels_EmptyOverrideKeepsPrefixRule(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv(messagesModelsEnvVar, value)
 			p := newTestProvider("", nil)
-			assert.True(t, p.usesMessages("claude-sonnet-5-5"), "empty override must not disable the prefix rule")
-			assert.False(t, p.usesMessages("z-ai/glm-5.3-flash"))
+			assert.True(t, p.usesMessages(context.Background(), "claude-sonnet-5-5"), "empty override must not disable the prefix rule")
+			assert.False(t, p.usesMessages(context.Background(), "z-ai/glm-5.3-flash"))
 		})
 	}
 }
@@ -202,12 +202,12 @@ func TestMessagesModels_EnvOverride(t *testing.T) {
 	t.Setenv(messagesModelsEnvVar, "foo-model, bar-model, z-ai/glm-5.3-flash")
 	p := newTestProvider("", nil)
 
-	assert.True(t, p.usesMessages("foo-model"))
-	assert.True(t, p.usesMessages("bar-model"))
-	assert.False(t, p.usesMessages("claude-sonnet-5-5"))
-	assert.True(t, p.usesMessages("commandcode/foo-model"))
-	assert.True(t, p.usesMessages("z-ai/glm-5.3-flash"))
-	assert.True(t, p.usesMessages("commandcode/z-ai/glm-5.3-flash"))
+	assert.True(t, p.usesMessages(context.Background(), "foo-model"))
+	assert.True(t, p.usesMessages(context.Background(), "bar-model"))
+	assert.False(t, p.usesMessages(context.Background(), "claude-sonnet-5-5"))
+	assert.True(t, p.usesMessages(context.Background(), "commandcode/foo-model"))
+	assert.True(t, p.usesMessages(context.Background(), "z-ai/glm-5.3-flash"))
+	assert.True(t, p.usesMessages(context.Background(), "commandcode/z-ai/glm-5.3-flash"))
 }
 
 // TestUsesMessages_DefaultPrefixRule proves the general rule: every
@@ -223,14 +223,49 @@ func TestUsesMessages_DefaultPrefixRule(t *testing.T) {
 		"claude-fable-5", "claude-haiku-4-5-20251001",
 		"commandcode/claude-sonnet-4-6",
 	} {
-		assert.True(t, p.usesMessages(model), model)
+		assert.True(t, p.usesMessages(context.Background(), model), model)
 	}
 	for _, model := range []string{
 		"z-ai/glm-5.3-flash", "deepseek/deepseek-v4.1-flash",
 		"moonshotai/Kimi-K3", "meta/muse-ember-1.1", "gpt-5.5",
 	} {
-		assert.False(t, p.usesMessages(model), model)
+		assert.False(t, p.usesMessages(context.Background(), model), model)
 	}
+}
+
+// TestUsesMessages_ListingOverridesPrefixRule proves the /models listing
+// decides for listed models: a dual-shape open model that also answers on
+// /messages stays on chat, while a listed model served only on /messages
+// routes there even without the claude- prefix.
+func TestUsesMessages_ListingOverridesPrefixRule(t *testing.T) {
+	t.Setenv(messagesModelsEnvVar, "")
+	routes := map[string]http.HandlerFunc{
+		"/models": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"object":"list","data":[` +
+				`{"id":"claude-sonnet-5-5","object":"model","supported_endpoints":["/messages"]},` +
+				`{"id":"z-ai/glm-5.3-flash","object":"model","supported_endpoints":["/chat/completions","/responses","/messages"]},` +
+				`{"id":"vendor/messages-only-x","object":"model","supported_endpoints":["/messages"]}` +
+				`]}`))
+		},
+	}
+	server, _ := providertest.RouteServer(t, routes)
+	p := newTestProvider(server.URL, server.Client())
+	ctx := context.Background()
+
+	assert.True(t, p.usesMessages(ctx, "claude-sonnet-5-5"))
+	assert.False(t, p.usesMessages(ctx, "z-ai/glm-5.3-flash"))
+	assert.True(t, p.usesMessages(ctx, "vendor/messages-only-x"))
+	// Gateway-prefixed ids resolve against the listing too.
+	assert.True(t, p.usesMessages(ctx, "commandcode/vendor/messages-only-x"))
+	// Unlisted model: the prefix fallback decides.
+	assert.True(t, p.usesMessages(ctx, "claude-opus-4-8"))
+	assert.False(t, p.usesMessages(ctx, "meta/muse-ember-1.1"))
+	// The cached read agrees after the listing fetch, and
+	// ExtraContentVendor follows the same decision.
+	assert.True(t, p.usesMessagesCached("vendor/messages-only-x"))
+	assert.False(t, p.usesMessagesCached("z-ai/glm-5.3-flash"))
+	assert.Equal(t, core.ExtraContentVendorAnthropic, p.ExtraContentVendor("vendor/messages-only-x"))
+	assert.Empty(t, p.ExtraContentVendor("z-ai/glm-5.3-flash"))
 }
 
 // The messages route keeps an explicit effort within the policy ceiling.
