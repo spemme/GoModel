@@ -151,5 +151,6 @@ func (p *Provider) fetchModelEndpoints(ctx context.Context) error {
 		apis[entry.ID] = entry.SupportedEndpoints
 	}
 	p.endpoints.set(apis)
+	slog.Info("commandcode model listing loaded", "models", len(apis))
 	return nil
 }
