@@ -77,7 +77,8 @@ COMMANDCODE_MESSAGES_MODELS=claude-sonnet-5-5
 An explicit list takes precedence for the models it names. An empty value, or a
 value containing only commas, keeps the prefix rule in force; any non-empty
 token becomes an explicit override, so a mistyped model list can silently
-disable Claude routing. Double-check spelling before deploying.
+disable the prefix-rule fallback for models the listing does not know.
+Double-check spelling before deploying.
 
 ## Session header
 
