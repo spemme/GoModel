@@ -1091,6 +1091,68 @@ func TestRouteExtraContentVendor_PassesRequestContextToResolver(t *testing.T) {
 	assert.Equal(t, "m", chatProvider.gotModel)
 }
 
+// TestRouterPassesRequestContextToVendorResolver exercises the caller-to-
+// resolver contract through the public Router entry points, so a callback
+// that drops the context (e.g. passes context.Background()) fails here even
+// though the forwarding helpers themselves are correct.
+func TestRouterPassesRequestContextToVendorResolver(t *testing.T) {
+	type ctxKey struct{}
+	wantCtx := context.WithValue(context.Background(), ctxKey{}, "want")
+
+	assertSeen := func(t *testing.T, p *vendorRecordingProvider, what string) {
+		t.Helper()
+		assert.Same(t, wantCtx, p.gotCtx, "%s resolver must receive the caller's context", what)
+		assert.Equal(t, "m", p.gotModel)
+	}
+
+	newRouter := func(t *testing.T, p *vendorRecordingProvider) *Router {
+		t.Helper()
+		lookup := newMockLookup()
+		lookup.addModel("m", p, "openai")
+		router, err := NewRouter(lookup)
+		require.NoError(t, err)
+		return router
+	}
+
+	t.Run("Responses", func(t *testing.T) {
+		p := &vendorRecordingProvider{}
+		p.responsesResponse = &core.ResponsesResponse{ID: "r1"}
+		router := newRouter(t, p)
+		_, err := router.Responses(wantCtx, &core.ResponsesRequest{Model: "m"})
+		require.NoError(t, err)
+		assertSeen(t, p, "Responses")
+	})
+
+	t.Run("StreamResponses", func(t *testing.T) {
+		p := &vendorRecordingProvider{}
+		router := newRouter(t, p)
+		body, err := router.StreamResponses(wantCtx, &core.ResponsesRequest{Model: "m"})
+		require.NoError(t, err)
+		require.NotNil(t, body)
+		require.NoError(t, body.Close())
+		assertSeen(t, p, "StreamResponses")
+	})
+
+	t.Run("ChatCompletion", func(t *testing.T) {
+		p := &vendorRecordingProvider{}
+		p.chatResponse = &core.ChatResponse{ID: "c1"}
+		router := newRouter(t, p)
+		_, err := router.ChatCompletion(wantCtx, &core.ChatRequest{Model: "m"})
+		require.NoError(t, err)
+		assertSeen(t, p, "ChatCompletion")
+	})
+
+	t.Run("StreamChatCompletion", func(t *testing.T) {
+		p := &vendorRecordingProvider{}
+		router := newRouter(t, p)
+		body, err := router.StreamChatCompletion(wantCtx, &core.ChatRequest{Model: "m"})
+		require.NoError(t, err)
+		require.NotNil(t, body)
+		require.NoError(t, body.Close())
+		assertSeen(t, p, "StreamChatCompletion")
+	})
+}
+
 // extra_content.mistral is written on Responses output only (citation
 // chunks). No provider reads it back, so a replayed message item loses it on
 // every route: OpenAI rejects unknown item members, and so does Mistral.
