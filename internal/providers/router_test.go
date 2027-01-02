@@ -1046,7 +1046,7 @@ func TestForwardResponsesRequest_DropsForeignExtraContent(t *testing.T) {
 	req := &core.ResponsesRequest{Model: "m", Provider: "p", Input: []any{
 		map[string]any{"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}", "extra_content": map[string]any{"google": map[string]any{"thought_signature": "sig"}}},
 	}}
-	got := forwardResponsesRequest(req, resolvedRoute{selector: core.ModelSelector{Model: "m"}, providerType: "openai"})
+	got := forwardResponsesRequest(context.Background(), req, resolvedRoute{selector: core.ModelSelector{Model: "m"}, providerType: "openai"})
 	item := got.Input.([]any)[0].(map[string]any)
 	assert.Nil(t, item["extra_content"])
 	assert.Empty(t, got.Provider)
@@ -1066,7 +1066,7 @@ func TestForwardResponsesRequest_DropsMistralContentChunks(t *testing.T) {
 					"extra_content": map[string]any{core.ExtraContentVendorMistral: map[string]any{core.ContentChunksField: []any{map[string]any{"type": "reference", "reference_ids": []any{0}}}}},
 				},
 			}}
-			got := forwardResponsesRequest(req, resolvedRoute{selector: core.ModelSelector{Model: "m"}, providerType: providerType})
+			got := forwardResponsesRequest(context.Background(), req, resolvedRoute{selector: core.ModelSelector{Model: "m"}, providerType: providerType})
 			item := got.Input.([]any)[0].(map[string]any)
 			assert.NotContains(t, item, "extra_content")
 			assert.Contains(t, req.Input.([]any)[0], "extra_content", "the caller's request is left as it was")

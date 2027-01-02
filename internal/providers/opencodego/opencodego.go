@@ -142,7 +142,7 @@ func (p *Provider) usesMessages(model string) bool {
 }
 
 // ExtraContentVendor keeps Anthropic replay state only for /messages models.
-func (p *Provider) ExtraContentVendor(model string) string {
+func (p *Provider) ExtraContentVendor(_ context.Context, model string) string {
 	if p.usesMessages(model) {
 		return core.ExtraContentVendorAnthropic
 	}

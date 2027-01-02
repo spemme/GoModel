@@ -284,9 +284,11 @@ type ProviderNameTypeResolver interface {
 // ModelExtraContentVendorResolver is implemented by providers whose extra_content
 // replay vendor depends on the model. The router asks the selected instance
 // and keeps only that vendor; a provider without the interface keeps the
-// provider-type default. It is optional.
+// provider-type default. It is optional. The context lets a resolver that
+// needs upstream state (a model listing, for instance) fetch it on demand
+// instead of relying on a cache warmed elsewhere.
 type ModelExtraContentVendorResolver interface {
-	ExtraContentVendor(model string) string
+	ExtraContentVendor(ctx context.Context, model string) string
 }
 
 // AvailabilityChecker is an optional interface for providers that can report

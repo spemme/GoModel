@@ -15,18 +15,18 @@ func forwardChatRequest(ctx context.Context, req *core.ChatRequest, route resolv
 	forwardReq := *req
 	forwardReq.Model = route.selector.Model
 	forwardReq.Provider = ""
-	forward := keepChatExtraContent(&forwardReq, routeExtraContentVendor(route))
+	forward := keepChatExtraContent(&forwardReq, routeExtraContentVendor(ctx, route))
 	if core.RequestDialectFromContext(ctx) != core.RequestDialectAnthropicMessages {
 		return forward
 	}
 	return adaptAnthropicCacheControl(forward, route.providerType)
 }
 
-func forwardResponsesRequest(req *core.ResponsesRequest, route resolvedRoute) *core.ResponsesRequest {
+func forwardResponsesRequest(ctx context.Context, req *core.ResponsesRequest, route resolvedRoute) *core.ResponsesRequest {
 	forwardReq := *req
 	forwardReq.Model = route.selector.Model
 	forwardReq.Provider = ""
-	return keepResponsesExtraContent(&forwardReq, routeExtraContentVendor(route))
+	return keepResponsesExtraContent(&forwardReq, routeExtraContentVendor(ctx, route))
 }
 
 func (r *Router) plannedChatRequest(ctx context.Context, req *core.ChatRequest, route resolvedRoute) *core.ChatRequest {
@@ -37,8 +37,8 @@ func (r *Router) plannedChatRequest(ctx context.Context, req *core.ChatRequest, 
 	return r.cachePlanner.planChat(forward, route.providerType, route.selector)
 }
 
-func (r *Router) plannedResponsesRequest(req *core.ResponsesRequest, route resolvedRoute) *core.ResponsesRequest {
-	forward := forwardResponsesRequest(req, route)
+func (r *Router) plannedResponsesRequest(ctx context.Context, req *core.ResponsesRequest, route resolvedRoute) *core.ResponsesRequest {
+	forward := forwardResponsesRequest(ctx, req, route)
 	if r.cachePlanner == nil {
 		return forward
 	}
@@ -105,7 +105,7 @@ func (r *Router) Responses(ctx context.Context, req *core.ResponsesRequest) (*co
 		req.Model,
 		req.Provider,
 		func(route resolvedRoute) *core.ResponsesRequest {
-			return r.plannedResponsesRequest(req, route)
+			return r.plannedResponsesRequest(ctx, req, route)
 		},
 		callResponses,
 	)
@@ -120,7 +120,7 @@ func (r *Router) StreamResponses(ctx context.Context, req *core.ResponsesRequest
 		req.Model,
 		req.Provider,
 		func(route resolvedRoute) *core.ResponsesRequest {
-			return r.plannedResponsesRequest(req, route)
+			return r.plannedResponsesRequest(ctx, req, route)
 		},
 		func(ctx context.Context, provider core.Provider, forwardReq *core.ResponsesRequest) (io.ReadCloser, error) {
 			return provider.StreamResponses(ctx, forwardReq)
