@@ -45,13 +45,12 @@ func TestChatCompletion_InjectsDefaultReasoningEffortWhenAbsent(t *testing.T) {
 // An explicit client "none" becomes upstream "off" (see
 // TestNormalizeReasoningEffort) — and stays "off" under any ceiling
 // above "none": the gateway leaves a within-ceiling "none" untouched,
-// so it keeps the client's meaning. Under a "none" ceiling the adapter
-// cannot tell a gateway-rewritten "none" from a client's own, so both
-// keep the documented floor (the cheapest level every model accepts,
-// "low"), never "off", which glm/ember/kimi refuse. Without a ceiling
-// the client's "none" goes through as "off". An explicit client "off"
-// is the caller's own word and is never floored, with or without a
-// ceiling.
+// so it keeps the client's meaning. Under a "none" ceiling every sent
+// effort floors to "low": a gateway-set "none" is indistinguishable
+// from a client's own, and "off" is refused per model upstream
+// (glm/ember/kimi). Without a ceiling the client's "none" goes
+// through as "off". An explicit client "off" passes through under
+// every ceiling except "none", where the same floor applies.
 func TestChatCompletion_NonesUnderCeilings(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -64,7 +63,7 @@ func TestChatCompletion_NonesUnderCeilings(t *testing.T) {
 		{name: "none, ceiling minimal", effort: "none", ceiling: "minimal", want: "off"},
 		{name: "none, ceiling low", effort: "none", ceiling: "low", want: "off"},
 		{name: "off, no ceiling", effort: "off", want: "off"},
-		{name: "off, ceiling none", effort: "off", ceiling: "none", want: "off"},
+		{name: "off, ceiling none", effort: "off", ceiling: "none", want: "low"},
 		{name: "off, ceiling low", effort: "off", ceiling: "low", want: "off"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

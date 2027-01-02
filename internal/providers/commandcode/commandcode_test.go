@@ -136,3 +136,19 @@ func TestUsesMessages_DefaultPrefixRule(t *testing.T) {
 		assert.False(t, p.usesMessages(model), model)
 	}
 }
+
+func TestSetBaseURLUpdatesBothDialectClients(t *testing.T) {
+	server, capture := headerServer(t)
+	p := newTestProvider("http://initial.invalid/v1", server.Client())
+	p.SetBaseURL(server.URL)
+
+	for _, model := range []string{"z-ai/glm-5.3-flash", "claude-sonnet-5-5"} {
+		_, err := p.ChatCompletion(context.Background(), chatRequest(model))
+		require.NoError(t, err)
+	}
+
+	requests := capture.All()
+	require.Len(t, requests, 2)
+	assert.Equal(t, "/chat/completions", requests[0].Path)
+	assert.Equal(t, "/messages", requests[1].Path)
+}
