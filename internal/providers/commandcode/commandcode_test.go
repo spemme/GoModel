@@ -72,7 +72,14 @@ func TestSetBaseURLUpdatesBothDialectClients(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	requests := capture.All()
+	// The first unknown model triggers a /models listing fetch; filter it
+	// out so the assertion stays about the dialect clients only.
+	var requests []providertest.Recorded
+	for _, req := range capture.All() {
+		if req.Path != "/models" {
+			requests = append(requests, req)
+		}
+	}
 	require.Len(t, requests, 2)
 	assert.Equal(t, "/chat/completions", requests[0].Path)
 	assert.Equal(t, "/messages", requests[1].Path)
@@ -191,7 +198,9 @@ func TestMessagesModels_EmptyOverrideKeepsPrefixRule(t *testing.T) {
 	for _, value := range []string{",", " , , "} {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv(messagesModelsEnvVar, value)
-			p := newTestProvider("", nil)
+			// Failing listing (404): the prefix rule alone decides.
+			server, _ := providertest.RouteServer(t, map[string]http.HandlerFunc{})
+			p := newTestProvider(server.URL, server.Client())
 			assert.True(t, p.usesMessages(context.Background(), "claude-sonnet-5-5"), "empty override must not disable the prefix rule")
 			assert.False(t, p.usesMessages(context.Background(), "z-ai/glm-5.3-flash"))
 		})
@@ -200,7 +209,10 @@ func TestMessagesModels_EmptyOverrideKeepsPrefixRule(t *testing.T) {
 
 func TestMessagesModels_EnvOverride(t *testing.T) {
 	t.Setenv(messagesModelsEnvVar, "foo-model, bar-model, z-ai/glm-5.3-flash")
-	p := newTestProvider("", nil)
+	// Failing listing (404): the override set alone decides, and a
+	// non-empty override disables the prefix fallback entirely.
+	server, _ := providertest.RouteServer(t, map[string]http.HandlerFunc{})
+	p := newTestProvider(server.URL, server.Client())
 
 	assert.True(t, p.usesMessages(context.Background(), "foo-model"))
 	assert.True(t, p.usesMessages(context.Background(), "bar-model"))
@@ -216,7 +228,9 @@ func TestMessagesModels_EnvOverride(t *testing.T) {
 // three open models Command Code also serves on /messages.
 func TestUsesMessages_DefaultPrefixRule(t *testing.T) {
 	t.Setenv(messagesModelsEnvVar, "")
-	p := newTestProvider("", nil)
+	// Failing listing (404): the prefix rule alone decides.
+	server, _ := providertest.RouteServer(t, map[string]http.HandlerFunc{})
+	p := newTestProvider(server.URL, server.Client())
 
 	for _, model := range []string{
 		"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-4-8",
