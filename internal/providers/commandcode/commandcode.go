@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,17 +28,15 @@ const defaultBaseURL = "https://api.commandcode.ai/provider/v1"
 // that must be routed to the Anthropic-native /messages endpoint.
 const messagesModelsEnvVar = "COMMANDCODE_MESSAGES_MODELS"
 
-// defaultMessagesPrefixes lists the bare-model-id prefixes Command Code
-// serves ONLY on its Anthropic-native /messages endpoint. Per the Provider
-// API docs, Claude models answer on /messages only: /chat/completions and
+// defaultMessagesPrefixes is the fallback rule for models the /models
+// listing does not (yet) know: bare-model-id prefixes Command Code serves
+// ONLY on its Anthropic-native /messages endpoint. Per the Provider API
+// docs, Claude models answer on /messages only: /chat/completions and
 // /responses reject them with 400 unsupported_model ("must be called via
 // /provider/v1/messages"). The prefix rule covers every Claude generation
 // (haiku, sonnet, opus, fable, …) and every plan — GOAT, Pro, Max, Team,
 // and pay-as-you-go credits alike; plan access is enforced upstream per
-// model, never by endpoint. The three open models that also answer on
-// /messages (GLM-5.3 Flash, Kimi K3, DeepSeek V4.1 Flash) stay on
-// /chat/completions here: both shapes serve them, so this adapter keeps
-// the shape its clients already speak. Override the whole rule with
+// model, never by endpoint. Override the whole routing with
 // COMMANDCODE_MESSAGES_MODELS (an explicit comma-separated model list).
 var defaultMessagesPrefixes = []string{"claude-"}
 
@@ -58,6 +57,9 @@ var Registration = providers.Registration{
 type messagesProvider interface {
 	ChatCompletion(context.Context, *core.ChatRequest) (*core.ChatResponse, error)
 	StreamChatCompletion(context.Context, *core.ChatRequest) (io.ReadCloser, error)
+	Passthrough(context.Context, *core.PassthroughRequest) (*core.PassthroughResponse, error)
+	SetBaseURL(string)
+	SetRequestHeaders(func(context.Context) http.Header)
 }
 
 // Provider implements the core.Provider interface for Command Code.
@@ -65,8 +67,9 @@ type messagesProvider interface {
 // Command Code exposes two upstream dialects behind one base URL:
 // OpenAI-style /chat/completions (most models) and Anthropic-style
 // /messages (Claude models). The embedded ChatCompatible handles the
-// former; chat requests for models usesMessages matches (the claude-
-// prefix rule, or the COMMANDCODE_MESSAGES_MODELS override) are delegated
+// former; chat requests for models usesMessages matches (the
+// COMMANDCODE_MESSAGES_MODELS override, the /models listing, or the
+// claude- prefix fallback) are delegated
 // to an Anthropic provider pinned to the same base URL, mirroring how
 // GoModel already serves /v1/messages for native Anthropic. Both paths
 // normalize to the canonical OpenAI-shaped response, so callers see one
@@ -76,6 +79,10 @@ type Provider struct {
 	messages       messagesProvider
 	messagesModels map[string]struct{}
 	messagesPrefix []string
+	// endpoints is the cached GET /models listing (models.go): per model
+	// the endpoints it is served on. The chat paths and ExtraContentVendor
+	// consult it through usesMessages, fetching on demand when cold.
+	endpoints *modelEndpoints
 	// headers yields the session/ZDR headers (session.go). Typed requests
 	// receive them through the ChatCompatible and Anthropic hooks;
 	// Passthrough merges them under the caller's opaque headers.
@@ -86,6 +93,8 @@ type Provider struct {
 	zdrEnabled bool
 	// defaultEffort is the effort injected into requests that set none.
 	defaultEffort string
+	// adaptChatRequest applies provider-specific request translation once.
+	adaptChatRequest func(*core.ChatRequest) (*core.ChatRequest, error)
 }
 
 var (
@@ -100,21 +109,22 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 	headers := requestHeaders(loadSessionHeaderEnabled(), zdrEnabled)
 	defaultEffort := loadDefaultReasoningEffort()
 	messagesModels := loadMessagesModels()
-	chat := openai.NewChatCompatible(cfg.APIKey, opts, compatibleConfig(baseURL, headers, defaultEffort))
+	adaptChatRequest := chatRequestAdapter(defaultEffort, deepseek.LoadJSONSchemaMode())
+	chat := openai.NewChatCompatible(cfg.APIKey, opts, compatibleConfig(baseURL, headers))
 	// opts carries the shared keyring, so the /messages client rotates in
 	// step with the chat client above rather than pinning the primary key.
-	messages := anthropic.New(providers.ProviderConfig{APIKey: cfg.APIKey, APIKeys: cfg.APIKeys, BaseURL: baseURL}, nativeOpts(opts))
-	if native, ok := messages.(*anthropic.Provider); ok {
-		native.SetRequestHeaders(headers)
-	}
+	messages := anthropic.New(providers.ProviderConfig{APIKey: cfg.APIKey, APIKeys: cfg.APIKeys, BaseURL: baseURL}, nativeOpts(opts)).(messagesProvider)
+	messages.SetRequestHeaders(headers)
 	return &Provider{
-		ChatCompatible: chat,
-		messages:       messages,
-		messagesModels: messagesModels,
-		messagesPrefix: messagesPrefixes(messagesModels),
-		headers:        headers,
-		zdrEnabled:     zdrEnabled,
-		defaultEffort:  defaultEffort,
+		ChatCompatible:   chat,
+		messages:         messages,
+		messagesModels:   messagesModels,
+		messagesPrefix:   messagesPrefixes(messagesModels),
+		endpoints:        &modelEndpoints{},
+		headers:          headers,
+		zdrEnabled:       zdrEnabled,
+		defaultEffort:    defaultEffort,
+		adaptChatRequest: adaptChatRequest,
 	}
 }
 
@@ -128,24 +138,19 @@ func nativeOpts(opts providers.ProviderOptions) providers.ProviderOptions {
 	return opts
 }
 
-// compatibleConfig describes the OpenAI-compatible /chat/completions half
-// of the provider. The AdaptChatRequest hook carries Command Code's
-// reasoning quirk (see reasoning.go) plus DeepSeek's rules for DeepSeek
-// models (see deepseek.go), and ChatRequestHeaders its session/ZDR headers
-// (see session.go), so /v1/responses picks them up through ResponsesViaChat
-// as well.
-func compatibleConfig(baseURL string, headers func(context.Context) http.Header, defaultEffort string) openai.CompatibleProviderConfig {
+// compatibleConfig configures the OpenAI-compatible transport.
+func compatibleConfig(baseURL string, headers func(context.Context) http.Header) openai.CompatibleProviderConfig {
 	return openai.CompatibleProviderConfig{
 		ProviderName:       "commandcode",
 		BaseURL:            baseURL,
-		AdaptChatRequest:   chatRequestAdapter(defaultEffort, deepseek.LoadJSONSchemaMode()),
 		ChatRequestHeaders: chatRequestHeaders(headers),
 	}
 }
 
 // loadMessagesModels returns the explicit model-ID set routed to
 // /messages, from the COMMANDCODE_MESSAGES_MODELS override when present
-// (empty otherwise: the prefix rule in usesMessages then decides alone).
+// (empty otherwise: the listing and the prefix rule in usesMessages
+// then decide).
 func loadMessagesModels() map[string]struct{} {
 	set := make(map[string]struct{})
 	override := strings.TrimSpace(os.Getenv(messagesModelsEnvVar))
@@ -174,22 +179,44 @@ func messagesPrefixes(override map[string]struct{}) []string {
 	return append([]string(nil), defaultMessagesPrefixes...)
 }
 
-// usesMessages reports whether a model must be served through the
-// Anthropic /messages endpoint. An explicit override entry wins first —
-// matched on the full model ID, then on the bare ID, so an operator can
-// list either spelling — then the default prefix rule (every "claude-*"
-// model) decides on the bare ID.
-func (p *Provider) usesMessages(model string) bool {
+// usesMessages decides the /messages route: the
+// COMMANDCODE_MESSAGES_MODELS override wins; then the /models listing (a
+// model served on /messages but not /chat/completions); then the claude-
+// prefix fallback for models the listing does not know. The lookup key is
+// the gateway-stripped id — listing ids keep their vendor segment
+// (z-ai/glm-5.3-flash), so bareModelID would never match them.
+func (p *Provider) usesMessages(ctx context.Context, model string) bool {
+	if p.messagesOverride(model) {
+		return true
+	}
+	if apis := p.endpoints.lookup(ctx, gatewayModelID(model), p.fetchModelEndpoints); apis != nil {
+		if len(apis) == 0 {
+			return p.messagesPrefixMatch(model)
+		}
+		return slices.Contains(apis, messagesAPI) && !slices.Contains(apis, chatAPI)
+	}
+	return p.messagesPrefixMatch(model)
+}
+
+// messagesOverride reports whether the COMMANDCODE_MESSAGES_MODELS set
+// names model (full id, gateway-stripped, or bare).
+func (p *Provider) messagesOverride(model string) bool {
 	if _, ok := p.messagesModels[model]; ok {
 		return true
 	}
-	bare := model
-	if i := strings.LastIndex(bare, "/"); i >= 0 {
-		bare = bare[i+1:]
+	if stripped := gatewayModelID(model); stripped != model {
+		if _, ok := p.messagesModels[stripped]; ok {
+			return true
+		}
 	}
-	if _, ok := p.messagesModels[bare]; ok {
-		return true
-	}
+	_, ok := p.messagesModels[bareModelID(model)]
+	return ok
+}
+
+// messagesPrefixMatch is the claude- prefix fallback for models the
+// /models listing does not know.
+func (p *Provider) messagesPrefixMatch(model string) bool {
+	bare := bareModelID(model)
 	for _, prefix := range p.messagesPrefix {
 		if strings.HasPrefix(bare, prefix) {
 			return true
@@ -199,8 +226,10 @@ func (p *Provider) usesMessages(model string) bool {
 }
 
 // ExtraContentVendor keeps Anthropic replay state only for /messages models.
-func (p *Provider) ExtraContentVendor(_ context.Context, model string) string {
-	if p.usesMessages(model) {
+// It resolves through usesMessages with the caller's context, so routing and
+// replay filtering agree on the first request even with a cold cache.
+func (p *Provider) ExtraContentVendor(ctx context.Context, model string) string {
+	if p.usesMessages(ctx, model) {
 		return core.ExtraContentVendorAnthropic
 	}
 	return ""
@@ -209,18 +238,85 @@ func (p *Provider) ExtraContentVendor(_ context.Context, model string) string {
 // ChatCompletion routes Anthropic-only models to /messages and everything
 // else to /chat/completions.
 func (p *Provider) ChatCompletion(ctx context.Context, req *core.ChatRequest) (*core.ChatResponse, error) {
-	if req != nil && p.usesMessages(req.Model) {
-		return p.messages.ChatCompletion(ctx, req)
+	if req != nil && p.usesMessages(ctx, req.Model) {
+		return p.messages.ChatCompletion(ctx, p.prepareMessagesRequest(ctx, req))
 	}
-	return p.ChatCompatible.ChatCompletion(ctx, withinEffortCeiling(ctx, req, p.defaultEffort))
+	adapted, err := p.prepareChatRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return p.ChatCompatible.ChatCompletion(ctx, adapted)
 }
 
 // StreamChatCompletion mirrors ChatCompletion's per-model endpoint routing.
 func (p *Provider) StreamChatCompletion(ctx context.Context, req *core.ChatRequest) (io.ReadCloser, error) {
-	if req != nil && p.usesMessages(req.Model) {
-		return p.messages.StreamChatCompletion(ctx, req)
+	if req != nil && p.usesMessages(ctx, req.Model) {
+		return p.messages.StreamChatCompletion(ctx, p.prepareMessagesRequest(ctx, req))
 	}
-	return p.ChatCompatible.StreamChatCompletion(ctx, withinEffortCeiling(ctx, req, p.defaultEffort))
+	adapted, err := p.prepareChatRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return p.ChatCompatible.StreamChatCompletion(ctx, adapted)
+}
+
+// prepareChatRequest clamps and translates a chat request once.
+func (p *Provider) prepareChatRequest(ctx context.Context, req *core.ChatRequest) (*core.ChatRequest, error) {
+	prepared := withinEffortCeiling(ctx, req, p.defaultEffort)
+	if p.adaptChatRequest == nil {
+		return prepared, nil
+	}
+	return p.adaptChatRequest(prepared)
+}
+
+// gatewayModelID strips only this gateway's own commandcode/ prefix
+// from a model id, for the model field sent upstream on /messages.
+// A vendor segment inside the id (z-ai/glm-5.3-flash) is part of the
+// canonical upstream id and stays.
+func gatewayModelID(model string) string {
+	if stripped, ok := strings.CutPrefix(model, "commandcode/"); ok {
+		return stripped
+	}
+	return model
+}
+
+// bareModelID returns the model id without any provider or vendor
+// prefix, for capability checks that match bare prefixes
+// (anthropic.AlwaysThinks).
+func bareModelID(model string) string {
+	model = gatewayModelID(model)
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		return model[i+1:]
+	}
+	return model
+}
+
+// prepareMessagesRequest applies the ceiling without injecting the chat-route default.
+func (p *Provider) prepareMessagesRequest(ctx context.Context, req *core.ChatRequest) *core.ChatRequest {
+	// Send the gateway-stripped id upstream; vendor segments stay.
+	bare := gatewayModelID(req.Model)
+	if bare != req.Model {
+		adapted := *req
+		adapted.Model = bare
+		req = &adapted
+	}
+	sent := strings.ToLower(strings.TrimSpace(providers.SentEffort(req)))
+	if sent == "" {
+		return req
+	}
+	if sent == "off" {
+		req = chatRequestWithEffort(req, "none")
+	}
+	// Under a none ceiling, models that can stop thinking keep none;
+	// withinEffortCeiling would floor them to low. AlwaysThinks models
+	// fall through and floor there, as the translator upgrades them anyway.
+	// Capability checks match bare model ids, so a provider-prefixed id
+	// (commandcode/claude-fable-5) must be stripped first, exactly like
+	// the routing match in usesMessages.
+	if strings.EqualFold(strings.TrimSpace(core.RequestCeilingsFromContext(ctx).ReasoningEffort), "none") && !anthropic.AlwaysThinks(bareModelID(req.Model)) {
+		return chatRequestWithEffort(req, "none")
+	}
+	return withinEffortCeiling(ctx, req, "")
 }
 
 // Responses dispatches through this provider's ChatCompletion so
@@ -247,20 +343,35 @@ func (p *Provider) StreamResponses(ctx context.Context, req *core.ResponsesReque
 // the per-request default set happens to carry the header (with an
 // inbound opt-out that set omits it by design).
 func (p *Provider) Passthrough(ctx context.Context, req *core.PassthroughRequest) (*core.PassthroughResponse, error) {
-	if req == nil || p.headers == nil {
+	if req == nil {
 		return p.ChatCompatible.Passthrough(ctx, req)
 	}
 	merged := *req
-	merged.Headers = withDefaultHeaders(sanitizedPassthroughHeaders(ctx, req.Headers), p.headers(ctx), p.zdrEnabled)
+	merged.Headers = sanitizedPassthroughHeaders(ctx, req.Headers)
+	if p.headers != nil {
+		merged.Headers = withDefaultHeaders(merged.Headers, p.headers(ctx), p.zdrEnabled)
+	}
+	if usesMessagesEndpoint(req.Endpoint) {
+		return p.messages.Passthrough(ctx, &merged)
+	}
 	return p.ChatCompatible.Passthrough(ctx, &merged)
 }
 
-// sanitizedPassthroughHeaders re-checks the opaque caller headers at
-// the provider boundary: headers an operator marked do-not-pass are
-// dropped even if an upstream caller forgot to filter them, and the
-// session header is validated like the typed path (a value with line
-// breaks or outside the accepted shape falls back to the gateway
-// default instead of reaching the wire raw).
+// usesMessagesEndpoint reports whether an opaque passthrough endpoint
+// targets the Anthropic-native /messages route.
+func usesMessagesEndpoint(endpoint string) bool {
+	endpoint, _, _ = strings.Cut(strings.TrimLeft(strings.TrimSpace(endpoint), "/"), "?")
+	segment, _, _ := strings.Cut(endpoint, "/")
+	return segment == "messages"
+}
+
+// SetBaseURL keeps both upstream dialect clients pointed at the same endpoint.
+func (p *Provider) SetBaseURL(url string) {
+	p.ChatCompatible.SetBaseURL(url)
+	p.messages.SetBaseURL(url)
+}
+
+// sanitizedPassthroughHeaders drops do-not-pass and caller credential headers at the provider boundary.
 func sanitizedPassthroughHeaders(ctx context.Context, headers http.Header) http.Header {
 	out := headers.Clone()
 	if out == nil {
@@ -269,6 +380,10 @@ func sanitizedPassthroughHeaders(ctx context.Context, headers http.Header) http.
 	strip := core.TaggingStripHeadersFromContext(ctx)
 	for key := range out {
 		if _, blocked := strip[http.CanonicalHeaderKey(key)]; blocked {
+			delete(out, key)
+			continue
+		}
+		if core.IsCredentialHeader(key) {
 			delete(out, key)
 			continue
 		}

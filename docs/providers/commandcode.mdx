@@ -61,22 +61,24 @@ auth) and Claude models only on the Anthropic-native `/messages` endpoint
   consistent surface regardless of which model they pick — whether they call
   `/v1/chat/completions` or `/v1/messages`.
 
-Routing follows the `claude-` prefix on the bare model ID, so every Claude
+Routing follows the endpoints Command Code publishes per model in
+`GET /models` (`supported_endpoints`): a model served only on `/messages`
+goes to `/messages`, while a model that also answers on `/chat/completions`
+stays there. When the listing does not know a model — or fails to load —
+the `claude-` prefix rule applies as a fallback, so every Claude
 generation and every plan is covered; access per model is enforced upstream.
-The three open models that also answer on `/messages` (GLM-5.3 Flash, Kimi K3,
-DeepSeek V4.1 Flash) stay on `/chat/completions`, because both shapes serve
-them.
 
-Override the prefix rule with an explicit list when needed:
+Override the routing with an explicit list when needed:
 
 ```bash
 COMMANDCODE_MESSAGES_MODELS=claude-sonnet-5-5
 ```
 
-An explicit list replaces the prefix rule entirely. An empty value, or a
+An explicit list takes precedence for the models it names. An empty value, or a
 value containing only commas, keeps the prefix rule in force; any non-empty
 token becomes an explicit override, so a mistyped model list can silently
-disable Claude routing. Double-check spelling before deploying.
+disable the prefix-rule fallback for models the listing does not know.
+Double-check spelling before deploying.
 
 ## Session header
 
