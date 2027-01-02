@@ -1053,6 +1053,44 @@ func TestForwardResponsesRequest_DropsForeignExtraContent(t *testing.T) {
 	assert.Equal(t, "m", got.Model, "forwarded request = %+v", got)
 }
 
+// vendorRecordingProvider records the context the router hands to
+// ExtraContentVendor, so a regression that drops it fails here.
+type vendorRecordingProvider struct {
+	mockProvider
+	gotCtx   context.Context
+	gotModel string
+}
+
+func (p *vendorRecordingProvider) ExtraContentVendor(ctx context.Context, model string) string {
+	p.gotCtx = ctx
+	p.gotModel = model
+	return core.ExtraContentVendorGoogle
+}
+
+func TestRouteExtraContentVendor_PassesRequestContextToResolver(t *testing.T) {
+	type ctxKey struct{}
+	wantCtx := context.WithValue(context.Background(), ctxKey{}, "want")
+	route := resolvedRoute{selector: core.ModelSelector{Model: "m"}, providerType: "openai"}
+
+	// Responses path.
+	responsesProvider := &vendorRecordingProvider{}
+	route.provider = responsesProvider
+	req := &core.ResponsesRequest{Model: "m", Input: []any{
+		map[string]any{"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}", "extra_content": map[string]any{"google": map[string]any{"thought_signature": "sig"}}},
+	}}
+	forwardResponsesRequest(wantCtx, req, route)
+	assert.Same(t, wantCtx, responsesProvider.gotCtx, "Responses resolver must receive the caller's context")
+	assert.Equal(t, "m", responsesProvider.gotModel)
+
+	// Chat path.
+	chatProvider := &vendorRecordingProvider{}
+	route.provider = chatProvider
+	chatReq := &core.ChatRequest{Model: "m", Messages: []core.Message{{Role: "user", Content: "hi"}}}
+	forwardChatRequest(wantCtx, chatReq, route)
+	assert.Same(t, wantCtx, chatProvider.gotCtx, "chat resolver must receive the caller's context")
+	assert.Equal(t, "m", chatProvider.gotModel)
+}
+
 // extra_content.mistral is written on Responses output only (citation
 // chunks). No provider reads it back, so a replayed message item loses it on
 // every route: OpenAI rejects unknown item members, and so does Mistral.
