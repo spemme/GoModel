@@ -2,6 +2,7 @@ package commandcode
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/goccy/go-json"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/enterpilot/gomodel/internal/core"
+	"github.com/enterpilot/gomodel/internal/providers/providertest"
 )
 
 func TestWithinEffortCeiling_PreservesReasoningFields(t *testing.T) {
@@ -151,6 +153,53 @@ func TestWithinEffortCeiling_MinimalCeilingFloorsToLow(t *testing.T) {
 			}
 			require.NotNil(t, got.Reasoning)
 			assert.Equal(t, tt.want, got.Reasoning.Effort)
+		})
+	}
+}
+
+// The /messages route carries effort as a thinking block / output_config,
+// not reasoning_effort. Under a "none" ceiling the adapter must still
+// bound an explicit effort there: stoppable models keep "none" (no
+// thinking block reaches upstream), AlwaysThinks models floor to the
+// lowest accepted level — never the client's "max" sailing through.
+func TestChatCompletion_MessagesRouteNoneCeilingFloorsExplicitEffort(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		model  string
+		effort string
+	}{
+		{name: "nested max floors, never max on the wire", model: "claude-sonnet-5-5", effort: "max"},
+		{name: "nested off stays off-capable", model: "claude-sonnet-5-5", effort: "off"},
+		{name: "nested none stays off-capable", model: "claude-sonnet-5-5", effort: "none"},
+		{name: "always-thinks max floors to lowest positive", model: "claude-fable-5-2", effort: "max"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server, capture := providertest.JSONServer(t, http.StatusOK, `{
+				"id":"msg_commandcode","type":"message","role":"assistant","model":"claude-sonnet-5-5",
+				"content":[{"type":"text","text":"hello"}],
+				"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			ctx := core.WithRequestCeilings(context.Background(), core.RequestCeilings{ReasoningEffort: "none"})
+
+			_, err := newTestProvider(server.URL, server.Client()).ChatCompletion(ctx, &core.ChatRequest{
+				Model:     tt.model,
+				Messages:  []core.Message{{Role: "user", Content: "hi"}},
+				Reasoning: &core.Reasoning{Effort: tt.effort},
+			})
+			require.NoError(t, err)
+
+			body := capture.Last(t).JSON(t)
+			oc, _ := body["output_config"].(map[string]any)
+			assert.NotEqual(t, "max", oc["effort"],
+				"explicit max under a none ceiling must never reach /messages unclamped, body=%v", body)
+			if tt.model == "claude-fable-5-2" {
+				// claude-fable-5-* always thinks: the floor is the lowest
+				// positive level the model accepts, never "none".
+				assert.NotEmpty(t, oc["effort"],
+					"AlwaysThinks model must keep a positive effort under none ceiling, body=%v", body)
+			} else {
+				assert.Empty(t, oc["effort"],
+					"stoppable model under none ceiling carries no thinking effort, body=%v", body)
+			}
 		})
 	}
 }

@@ -194,7 +194,7 @@ func (p *Provider) ExtraContentVendorWithContext(ctx context.Context, model stri
 // else to /chat/completions.
 func (p *Provider) ChatCompletion(ctx context.Context, req *core.ChatRequest) (*core.ChatResponse, error) {
 	if req != nil && p.usesMessagesWithContext(ctx, req.Model) {
-		return p.messages.ChatCompletion(ctx, req)
+		return p.messages.ChatCompletion(ctx, p.prepareMessagesRequest(ctx, req))
 	}
 	return p.ChatCompatible.ChatCompletion(ctx, withinEffortCeiling(ctx, req, p.defaultEffort))
 }
@@ -202,9 +202,55 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *core.ChatRequest) (*
 // StreamChatCompletion mirrors ChatCompletion's per-model endpoint routing.
 func (p *Provider) StreamChatCompletion(ctx context.Context, req *core.ChatRequest) (io.ReadCloser, error) {
 	if req != nil && p.usesMessagesWithContext(ctx, req.Model) {
-		return p.messages.StreamChatCompletion(ctx, req)
+		return p.messages.StreamChatCompletion(ctx, p.prepareMessagesRequest(ctx, req))
 	}
 	return p.ChatCompatible.StreamChatCompletion(ctx, withinEffortCeiling(ctx, req, p.defaultEffort))
+}
+
+// prepareMessagesRequest applies the ceiling without injecting the chat-route default.
+func (p *Provider) prepareMessagesRequest(ctx context.Context, req *core.ChatRequest) *core.ChatRequest {
+	bare := gatewayModelID(req.Model)
+	if bare != req.Model {
+		adapted := *req
+		adapted.Model = bare
+		req = &adapted
+	}
+	sent := strings.ToLower(strings.TrimSpace(providers.SentEffort(req)))
+	if sent == "" {
+		return req
+	}
+	if sent == "off" {
+		req = chatRequestWithEffort(req, "none")
+	}
+	// Under a none ceiling, models that can stop thinking keep none;
+	// withinEffortCeiling would floor them to low. AlwaysThinks models
+	// fall through and floor there, as the translator upgrades them anyway.
+	if strings.EqualFold(strings.TrimSpace(core.RequestCeilingsFromContext(ctx).ReasoningEffort), "none") && !anthropic.AlwaysThinks(bareModelID(req.Model)) {
+		return chatRequestWithEffort(req, "none")
+	}
+	return withinEffortCeiling(ctx, req, "")
+}
+
+// gatewayModelID strips only this gateway's own commandcode/ prefix
+// from a model id, for the model field sent upstream on /messages.
+// A vendor segment inside the id (z-ai/glm-5.3-flash) is part of the
+// canonical upstream id and stays.
+func gatewayModelID(model string) string {
+	if stripped, ok := strings.CutPrefix(model, "commandcode/"); ok {
+		return stripped
+	}
+	return model
+}
+
+// bareModelID returns the model id without any provider or vendor
+// prefix, for capability checks that match bare prefixes
+// (anthropic.AlwaysThinks).
+func bareModelID(model string) string {
+	model = gatewayModelID(model)
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		return model[i+1:]
+	}
+	return model
 }
 
 // Responses dispatches through this provider's ChatCompletion so
